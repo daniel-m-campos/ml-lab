@@ -91,6 +91,13 @@ CREATE VIEW event_pipeline AS SELECT seq, key AS id, at, actor,
 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY seq DESC) AS rn
       FROM event WHERE type='pipeline_declared') WHERE rn = 1;
 
+CREATE VIEW pipeline_field AS SELECT p.id AS pipeline, p.name,
+  replace(replace(substr(t.fullkey, 3), '"', ''), '.__function__', '') AS field,
+  t.value AS value
+FROM event_pipeline p, json_tree(p.declaration) t
+WHERE t.type NOT IN ('object', 'array', 'null')
+  AND replace(t.fullkey, '"', '') <> '$.__type__';
+
 CREATE VIEW event_evaluation AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.name') AS name,
   json_extract(payload,'$.dataset') AS dataset,
