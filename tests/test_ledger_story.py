@@ -2420,6 +2420,22 @@ def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
         _run(ledger, plain, synthetic.ridge(1))
     confirm = dataclasses.replace(plain, confirm=True)
     assert confirm.id != plain.id
+    ridge = synthetic.ridge(1)
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    for dry in (True, False):
+        with pytest.raises(
+            Refused,
+            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no plan "
+            rf"names; .* --tag plan --about {ridge.id}",
+        ):
+            _run(ledger, confirm, ridge, dry=dry)
+    with pytest.raises(Refused, match="a note is about ids the log holds"):
+        ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
+    assert _run(ledger, before, ridge).scores_recorded == 1
+    ml_lab.note(ledger, "ridge_1m is the reference", tag="decision", about=[ridge.id])
+    with pytest.raises(Refused, match="which no plan names"):
+        _run(ledger, confirm, ridge)
+    ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_reused == 1
     (declared,) = ledger.sql(
@@ -2472,6 +2488,33 @@ def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger
         _run(ledger, dataclasses.replace(unconfirmed, confirm=True), synthetic.ridge(1))
 
 
+def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
+    ledger, scratch, capsys
+):
+    dataset, start, tail, n = _confirmed(ledger)
+    module = scratch / "confirm.py"
+    module.write_text(
+        "import dataclasses\n"
+        "from ml_lab import splits\n"
+        "from tests import synthetic\n"
+        "pipelines = [synthetic.ridge(1)]\n"
+        "def evaluations(d):\n"
+        f"    held = splits.Holdout(train_size={start}, test_size={tail - start})\n"
+        "    return [dataclasses.replace(synthetic.evaluation(d, split=held), "
+        "confirm=True, name='confirm')]\n"
+    )
+    args = ["--root", str(ledger.root), "run", str(module)]
+    assert cli.main(args) == 1
+    assert "lists ridge_1m, which no plan names" in capsys.readouterr().err
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    _run(ledger, before, synthetic.ridge(1))
+    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
+    assert cli.main(args) == 0
+    assert "  confirmation range: 1 pipeline scored on it so far" in (
+        capsys.readouterr().out
+    )
+
+
 def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
     dataset, start, tail, n = _confirmed(ledger, sealed=False)
     assert tail == n
@@ -2481,6 +2524,9 @@ def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
     confirm = dataclasses.replace(
         synthetic.evaluation(dataset, split=split), confirm=True
     )
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    _run(ledger, before, synthetic.ridge(1))
+    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
 
 
