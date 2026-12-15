@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 
-from ml_lab.analytics import paired, paired_sets, predictions
+from ml_lab.analytics import paired, paired_metric, paired_sets, predictions
 from ml_lab.dataset import Dataset, FitView, Range, Segments, load, record
 from ml_lab.experiment import (
     Evaluation,
@@ -39,6 +39,7 @@ __all__ = [
     "load",
     "predictions",
     "paired",
+    "paired_metric",
     "paired_sets",
     "note",
 ]

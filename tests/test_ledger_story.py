@@ -514,6 +514,7 @@ def test_the_package_exports_what_a_project_imports():
         "mean_blend",
         "note",
         "paired",
+        "paired_metric",
         "paired_sets",
         "predictions",
         "rank_blend",
@@ -3032,6 +3033,50 @@ def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluati
     other = _latest(ledger, holdout)["ridge_1m"]
     with pytest.raises(Refused, match="cover different rows"):
         ml_lab.paired(ledger, a, other, "pnl")
+
+
+def _sharpe(series: np.ndarray) -> dict[str, float]:
+    pnl = series[:, 0]
+    return {"sharpe": float(pnl.mean() / pnl.std()), "pnl": float(pnl.sum())}
+
+
+def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation):
+    _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
+    (row,) = ledger.sql(
+        "SELECT score, reference_score, delta_mean, n_folds FROM head_to_head "
+        "WHERE name = 'ridge_1m' AND metric = 'pnl'"
+    )
+    a, b = row["score"], row["reference_score"]
+    summed = ml_lab.paired_metric(ledger, a, b, synthetic.sim_metrics, "pnl")
+    assert summed.n_folds == row["n_folds"] == len(summed.fold_deltas)
+    assert np.isclose(summed.delta, row["delta_mean"])
+    assert summed.low < summed.delta < summed.high
+    iid = ml_lab.paired(ledger, a, b, "pnl").se_iid / summed.n_folds
+    assert np.isclose(summed.se, iid, rtol=0.15)
+    ratio = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=200)
+    again = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=200)
+    assert ratio == again and ratio.se > 0 and ratio.resamples == 200
+    blocked = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", 50, 200)
+    assert blocked.delta == ratio.delta and blocked.se != ratio.se
+    holdout = synthetic.evaluation(dataset, split=splits.Holdout(0.7))
+    _run(ledger, holdout, synthetic.ridge(1), synthetic.ridge(6))
+    one = _latest(ledger, holdout)
+    (pair,) = ledger.sql(
+        "SELECT t, delta_mean FROM head_to_head WHERE evaluation = ? "
+        "AND name = 'ridge_1m' AND metric = 'pnl'",
+        (holdout.id,),
+    )
+    single = ml_lab.paired_metric(
+        ledger, one["ridge_1m"], one["ridge_6m"], _sharpe, "pnl", resamples=200
+    )
+    assert pair["t"] is None and single.n_folds == 1 and single.se > 0
+    assert np.isclose(single.delta, pair["delta_mean"])
+    with pytest.raises(Refused, match="cover different rows"):
+        ml_lab.paired_metric(ledger, a, one["ridge_1m"], _sharpe, "sharpe")
+    with pytest.raises(Refused, match=r"metrics returns \['pnl', 'sharpe'\], not auc"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "auc")
+    with pytest.raises(Refused, match="a spread needs at least two resamples"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=1)
 
 
 def test_paired_pairs_a_refit_cadence_twin_over_the_same_rows(
