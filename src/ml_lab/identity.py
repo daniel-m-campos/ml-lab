@@ -68,8 +68,11 @@ def function_ref(func: Callable) -> str:
     return f"{module}:{name}"
 
 
-def canonical(obj: Any) -> Any:
-    """Reduce a declaration to JSON-serializable values with a stable form."""
+def canonical(obj: Any, defaults: bool = False) -> Any:
+    """Reduce a declaration to JSON-serializable values with a stable form. A
+    dataclass field at its default is left out, as the id wants; ``defaults`` keeps
+    it, for a reader who wants the value.
+    """
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return obj
     if isinstance(obj, (np.timedelta64, np.datetime64)):
@@ -85,10 +88,10 @@ def canonical(obj: Any) -> Any:
         module = sys.modules.get(type(obj).__module__)
         sourced = str(getattr(module, "__file__", "")).endswith(".py")
         fields = {
-            f.name: canonical(getattr(obj, f.name))
+            f.name: canonical(getattr(obj, f.name), defaults)
             for f in dataclasses.fields(obj)
             if not f.metadata.get("label")
-            and not (sourced and _at_default(f, getattr(obj, f.name)))
+            and not (not defaults and sourced and _at_default(f, getattr(obj, f.name)))
         }
         kind = f"{type(obj).__module__}:{type(obj).__qualname__}"
         return {"__type__": kind, **fields}
@@ -97,9 +100,9 @@ def canonical(obj: Any) -> Any:
             k if isinstance(k, str) else json.dumps([type(k).__name__, canonical(k)]): v
             for k, v in obj.items()
         }
-        return {k: canonical(keys[k]) for k in sorted(keys)}
+        return {k: canonical(keys[k], defaults) for k in sorted(keys)}
     if isinstance(obj, (list, tuple)):
-        return [canonical(v) for v in obj]
+        return [canonical(v, defaults) for v in obj]
     raise Refused(f"cannot serialize {type(obj).__name__} into a declaration")
 
 

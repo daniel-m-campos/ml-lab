@@ -404,12 +404,14 @@ def pipeline_fields(pipeline: Pipeline) -> dict[str, Any]:
 
 
 def changes(base: Pipeline, variant: Pipeline) -> dict[str, tuple[Any, Any]]:
-    """What ``variant`` declares differently from ``base``: per field of
-    ``pipeline_fields``, the base's value and the variant's, None where a side
-    leaves the field at its default or does not have it. Two pipelines with the
-    same id have no changes.
+    """What ``variant`` declares differently from ``base``: per field, named as
+    ``pipeline_fields`` names it, the base's value and the variant's, a default
+    included, and None where a side does not have the field (no ``postprocess``, a
+    params class without it). Two pipelines with the same id have no changes.
     """
-    before, after = pipeline_fields(base), pipeline_fields(variant)
+    before, after = ({}, {})
+    for pipeline, flat in ((base, before), (variant, after)):
+        _flatten(identity.canonical(pipeline, defaults=True), "", flat)
     return {
         field: (before.get(field), after.get(field))
         for field in sorted(before.keys() | after.keys())

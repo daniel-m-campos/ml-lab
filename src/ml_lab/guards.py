@@ -278,7 +278,8 @@ def refuse_sealed(
             raise Refused(
                 f"evaluation {name} is confirming and fold {fold.label} validates "
                 f"rows {lo} to {hi}, past row {tail} where the dataset's sealed "
-                f"tail starts; end its folds by row {tail}"
+                f"tail starts; end its folds by row {tail}, for one fold with "
+                f"Holdout(train_size={lo}, test_size={tail - lo})"
             )
         if not evaluation.once and confirm is not None and hi > first:
             raise Refused(

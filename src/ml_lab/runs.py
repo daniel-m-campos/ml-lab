@@ -371,7 +371,7 @@ def _score(
         raise
     report.scores_recorded += 1
     context.log(
-        f"score {name} " + " ".join(f"{k}={v:.4g}" for k, v in aggregate.items())
+        f"score {name} pooled " + " ".join(f"{k}={v:.4g}" for k, v in aggregate.items())
     )
 
 
@@ -388,6 +388,15 @@ def _refuse_unplanned(
         for row in ledger.sql("SELECT about FROM note_about WHERE tag = 'plan'")
     }
     unplanned = [p for p in pipelines if p.id not in planned]
+    new = [p for p in unplanned if ledger.latest(Event.PIPELINE, p.id) is None]
+    if new:
+        raise Refused(
+            f"confirming evaluation {evaluation.name or evaluation.id} lists "
+            f"{', '.join(p.name or p.id for p in new)}, which no run has declared; "
+            "the confirmation range confirms what was chosen on the rows before "
+            "it, so score them under the validation evaluation first, then name "
+            "them in a note tagged plan"
+        )
     if unplanned:
         names = ", ".join(p.name or p.id for p in unplanned)
         ids = " ".join(p.id for p in unplanned)
