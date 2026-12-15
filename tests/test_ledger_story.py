@@ -2454,16 +2454,21 @@ def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
     for dry in (True, False):
         with pytest.raises(
             Refused,
-            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no plan "
-            rf"names; .* --tag plan --about {ridge.id}",
+            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no run "
+            "has declared; .* score them under the validation evaluation first",
         ):
             _run(ledger, confirm, ridge, dry=dry)
     with pytest.raises(Refused, match="a note is about ids the log holds"):
         ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
     assert _run(ledger, before, ridge).scores_recorded == 1
     ml_lab.note(ledger, "ridge_1m is the reference", tag="decision", about=[ridge.id])
-    with pytest.raises(Refused, match="which no plan names"):
-        _run(ledger, confirm, ridge)
+    for dry in (True, False):
+        with pytest.raises(
+            Refused,
+            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no plan "
+            rf"names; .* --tag plan --about {ridge.id}",
+        ):
+            _run(ledger, confirm, ridge, dry=dry)
     ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_reused == 1
@@ -2491,7 +2496,8 @@ def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger
             RowsSplit(((0, 100),), (100, tail))
         ),
         rf"confirming and fold rows validates rows {start} to {n}, past row {tail} "
-        "where the dataset's sealed tail starts": RowsSplit(((0, start),), (start, n)),
+        rf"where the dataset's sealed tail starts; .* Holdout\(train_size={start}, "
+        rf"test_size={tail - start}\)": RowsSplit(((0, start),), (start, n)),
         rf"fold rows trains on rows 0 to {start + 20}, past row {start} where the "
         "dataset's confirmation range starts": (
             RowsSplit(((0, start + 20),), (start + 20, tail))
@@ -2534,7 +2540,7 @@ def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
     )
     args = ["--root", str(ledger.root), "run", str(module)]
     assert cli.main(args) == 1
-    assert "lists ridge_1m, which no plan names" in capsys.readouterr().err
+    assert "lists ridge_1m, which no run has declared" in capsys.readouterr().err
     before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
     _run(ledger, before, synthetic.ridge(1))
     ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
@@ -3228,6 +3234,10 @@ def test_merge_applies_every_variants_changes_to_the_base():
     lagged = dataclasses.replace(base, features=synthetic.lagged_f0, name="lagged")
     assert ml_lab.changes(base, shrunk) == {"params.alpha": (1.0, 0.5)}
     assert ml_lab.changes(base, base.named("other")) == {}
+    mixed = synthetic.blend(base, shrunk, shrink=0.0)
+    assert ml_lab.changes(mixed, synthetic.blend(base, shrunk, shrink=0.5)) == {
+        "params.shrink": (0.0, 0.5)
+    }
     both = ml_lab.merge(base, shrunk, scaled, lagged)
     assert both.name == "shrunk+scaled+lagged"
     assert ml_lab.changes(base, both) == {
