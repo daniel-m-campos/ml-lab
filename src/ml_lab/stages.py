@@ -148,6 +148,7 @@ class Stage:
         self.pending: dict[str, _Pending] = {}
         self.fits: dict[tuple[tuple[int, int], ...], str] = {}
         self.widths: dict[str, tuple[int, ...]] = {}
+        self.retracted: int | None = None
 
     def fit(self, fold: Fold, index: int) -> str:
         """The fit id of the fold's train segments, computed once per run."""
@@ -160,6 +161,7 @@ class Stage:
         train = [list(seg) for seg in fold.train]
         member_fits = [m.fit(fold, index) for m in self.members]
         columns_id = self.features.columns_id()
+        retracted = self._retractions()
         if self.pipeline.stateless:
             return identity.content_hash(
                 {
@@ -184,6 +186,7 @@ class Stage:
                 **({"members": member_fits} if self.members else {}),
                 **({"member_predictions": train_preds} if train_preds else {}),
                 **({"features": columns_id} if columns_id else {}),
+                **({"retracted": retracted} if retracted else {}),
             }
         )
         if fit_id in self.run.planned:
@@ -195,9 +198,8 @@ class Stage:
         if self.run.dry:
             self.run.planned.add(fit_id)
             self.run.report.fits_computed += 1
-            self.run.log(
-                f"would fit {self.name} {fold.label}: {self._why(fold.label, train)}"
-            )
+            why = self._why(fold.label, train, retracted)
+            self.run.log(f"would fit {self.name} {fold.label}: {why}")
             return fit_id
         visible = self._fit_view(
             self.features.visible(max(hi for _, hi in fold.train)).train_view(
@@ -220,7 +222,7 @@ class Stage:
         )
         run_id = self.run.start()
         loaded = set(sys.modules)
-        why = self._why(fold.label, train)
+        why = self._why(fold.label, train, retracted)
         self.run.log(f"fitting {self.name} {fold.label}")
         started = time.perf_counter()
         model = noted(
@@ -258,6 +260,7 @@ class Stage:
                 **({"members": member_fits} if self.members else {}),
                 **({"member_predictions": train_preds} if train_preds else {}),
                 **({"features": columns_id} if columns_id else {}),
+                **({"retracted": retracted} if retracted else {}),
                 **({"facts": facts} if facts is not None else {}),
             },
         )
@@ -524,11 +527,27 @@ class Stage:
             "portable": all(formats.KNOWN[f] for f in used.values()),
         }
 
-    def _why(self, label: str, train: list[list[int]]) -> str:
-        """Why a fit is computed: the inputs that moved against the nearest earlier fit
-        of this pipeline, by id or name, and label, the one with the fewest moved, the
-        newest among ties.
+    def _retractions(self) -> int:
+        """How many notes tagged ``retract`` are about this pipeline. The count enters
+        the fit id, so a retraction refits the pipeline under a new id and leaves the
+        retracted fits, predictions and scores in the log.
         """
+        if self.retracted is None:
+            (row,) = self.run.ledger.sql(
+                "SELECT COUNT(*) AS n FROM note_about WHERE tag = 'retract' "
+                "AND about = ?",
+                (self.pipeline.id,),
+            )
+            self.retracted = int(row["n"])
+        return self.retracted
+
+    def _why(self, label: str, train: list[list[int]], retracted: int = 0) -> str:
+        """Why a fit is computed: a retraction of the pipeline, or the inputs that
+        moved against the nearest earlier fit of this pipeline, by id or name, and
+        label, the one with the fewest moved, the newest among ties.
+        """
+        if retracted:
+            return f"retracted by {retracted} note{'' if retracted == 1 else 's'}"
         rows = self.run.ledger.sql(
             "SELECT f.dataset, f.train, f.code_keys, f.env_lock, (SELECT d.payload "
             "FROM event d WHERE d.type = 'pipeline_declared' AND d.key = f.pipeline "
