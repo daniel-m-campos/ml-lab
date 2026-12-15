@@ -58,6 +58,18 @@ A fit is reused when the ledger holds one for the same data, declaration, code a
 - Prefer two well-separated ideas with a mechanism to a sweep: a feature with a domain reason, a target or post-process the metric rewards, a blend of members that actually differ, a seed set when one seed's spread exceeds the effect. Test the ideas built on fits already in the ledger first; a blend or post-process over memoized fits costs nothing.
 - Stay blind to leaderboards, public notebooks and published solutions unless the study is explicitly a reproduction.
 
+## Several agents on one study
+
+A round has one reference, frozen for the round, and one integrator. Agents explore; only the integrator runs `confirm.py` and `test.py`.
+
+- Calibrate first. The integrator fits a seed set of the reference, after checking that each seed moves a prediction, and writes into the round's notes the spread of the paired delta between seeds of one configuration. That spread is the noise floor, and `2 * delta_std / sqrt(n_folds)` is the smallest effect the folds can show.
+- Screen in parallel. Each agent takes one family of changes (features, tuning, model class, data sources), declares its candidates in its own modules as variants of the reference that change one thing, and pairs them against the reference on the validation folds. Looks are free here, because nothing an agent finds counts as confirmed. Each agent nominates at most two variants, with the paired delta, its spread and the fit seconds.
+- Start broad. The first round is one cheap candidate per family; later rounds spend where the effect per fit-hour was largest.
+- Combine. The integrator merges the nominations with `ml_lab.merge`, runs the merged pipeline and each merge that leaves one nomination out, and drops a change whose leave-one-out delta is inside the noise floor. When the feature set changed, the model's capacity knobs are retuned here.
+- Confirm once. The integrator writes the `plan` note naming the reference and the surviving pipeline with the bar, runs `confirm.py`, and reads `ml_lab.paired_metric` on the two confirming scores. A pipeline that clears the bar is the next round's reference; one that does not is recorded and dropped.
+- Seeds and blends come last, on the final reference. They add about the same small amount to every configuration and need no exploring.
+- Keep a round on one host, or refit the reference on each.
+
 ## Reading results
 
 Read the ledger with SQL, through its views, never by parsing logs. A name is a label, not an id: an edited pipeline gets a new id under the same name and the views list both, so filter on the pipeline ids `lab run` printed (also in `event_run.pipelines` under the run id it printed), or on `current = 1`, the ids the newest run that listed each name declared, and on the dataset's `source` to keep to one study.
