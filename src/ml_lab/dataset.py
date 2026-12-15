@@ -8,11 +8,13 @@ Its id is the data: the ``ts`` bytes, column names, dtypes and values, so a load
 that changes rows is a new dataset and an edit that changes nothing is not. The recipe
 rides on the event as provenance; the bytes are Parquet.
 
-The rows may have two boundaries, both recorded with them and in the id: an
+The rows may have three boundaries, each recorded with them and in the id: an
 auxiliary head, ``record(auxiliary_rows=n)``, the first rows, which a fit may learn
-from and no evaluation scores, and a sealed tail, ``record(sealed_from=row)``, which
-only a sealed evaluation scores. A fit reads the head as ``dataset.auxiliary_rows``
-on its view.
+from and no evaluation scores; a confirmation range, ``record(confirm_from=row)``,
+the rows from there to the sealed tail or the end, which only a confirming
+evaluation scores, each pipeline once; and a sealed tail,
+``record(sealed_from=row)``, which only a sealed evaluation scores. A fit reads the
+head as ``dataset.auxiliary_rows`` on its view.
 
 Examples
 --------
@@ -479,6 +481,7 @@ def record(
     sealed_from: int | str | None = None,
     auxiliary_rows: int = 0,
     steps: Sequence[Callable] = (),
+    confirm_from: int | str | None = None,
 ) -> str:
     """Check the targets and store the rows.
 
@@ -516,13 +519,20 @@ def record(
         is recorded in the recipe by its dotted path with the code keys of its module
         and the modules it imports, so the log says which code dropped the rows and
         an edit shows in the next ingest's recipe.
+    confirm_from : int | str, optional
+        The first row of the confirmation range, as a row (the first row of its
+        timestamp) or a date; the range runs to the sealed tail, or to the end
+        without one. Only an ``Evaluation(confirm=True)`` validates on it, each
+        pipeline once, and no other evaluation trains on it except a sealed one, so
+        a result chosen on the rows before it is confirmed on rows no choice read.
 
     Returns
     -------
     str
         The dataset id: a hash of the ``ts`` bytes, the columns, the targets, their
-        lags, the sealed tail's first row and the auxiliary head's length, so an
-        edit that leaves the rows as they were records nothing new.
+        lags, the sealed tail's first row, the auxiliary head's length and the
+        confirmation range's first row, so an edit that leaves the rows as they
+        were records nothing new.
 
     Raises
     ------
@@ -533,8 +543,10 @@ def record(
     ValueError, KeyError, TypeError
         When the rows are empty, a lag has no clock or a bad kind, ``reveal`` names
         a non-target, a target is missing or not numeric, a column is not 1-D,
-        ``sealed_from`` leaves either side empty, or ``auxiliary_rows`` is not a
-        count or leaves no row to judge before the end or the sealed tail.
+        ``sealed_from`` leaves either side empty, ``confirm_from`` leaves the
+        range or the rows before it empty, or ``auxiliary_rows`` is not a count or
+        leaves no row to judge before the end, the confirmation range or the
+        sealed tail.
     """
     if not targets:
         raise Refused(
@@ -571,8 +583,9 @@ def record(
             "2-D array into named columns"
         )
     sealed = _sealed(dataset, sealed_from)
-    head = _auxiliary(dataset, auxiliary_rows, sealed)
-    dataset_id = data_id(dataset, labels, sealed, head)
+    confirm = _confirm(dataset, confirm_from, sealed)
+    head = _auxiliary(dataset, auxiliary_rows, sealed, confirm)
+    dataset_id = data_id(dataset, labels, sealed, head, confirm)
     canonical = identity.canonical(recipe)
     before = ledger.latest(Event.DATASET, dataset_id)
     if before is not None:
@@ -586,6 +599,7 @@ def record(
         "rows": dataset.rows,
         "sealed_from": sealed,
         "auxiliary_rows": head,
+        "confirm_from": confirm,
         "blob": {"sha": sha, "format": formats.Format.PARQUET},
     }
     ledger.append(Event.DATASET, dataset_id, dataset_id, payload, id=dataset_id)
@@ -649,10 +663,37 @@ def _sealed(dataset: Dataset, sealed_from: int | str | None) -> int | None:
     return int(row)
 
 
-def _auxiliary(dataset: Dataset, auxiliary_rows: int, sealed: int | None) -> int:
+def _confirm(
+    dataset: Dataset, confirm_from: int | str | None, sealed: int | None
+) -> int | None:
+    """The row the confirmation range starts at, on the first row of its timestamp,
+    after the first row and before the sealed tail or the end.
+    """
+    if confirm_from is None:
+        return None
+    if isinstance(confirm_from, str):
+        row = dataset.index_of(confirm_from)
+    else:
+        row = _first_of_timestamp(dataset, int(confirm_from))
+    end = dataset.rows if sealed is None else sealed
+    where = "the end" if sealed is None else "the sealed tail"
+    if not 0 < row < end:
+        raise Refused(
+            f"confirm_from {confirm_from!r} is row {row} and {where} is row {end}; a "
+            f"confirmation range starts after the first row and before {where}"
+        )
+    return int(row)
+
+
+def _auxiliary(
+    dataset: Dataset,
+    auxiliary_rows: int,
+    sealed: int | None,
+    confirm: int | None = None,
+) -> int:
     """The auxiliary head's length, cut back to the first row of the timestamp its
-    count falls in, with at least one row left to judge before the sealed tail or
-    the end.
+    count falls in, with at least one row left to judge before the confirmation
+    range, the sealed tail or the end.
     """
     if isinstance(auxiliary_rows, bool) or not isinstance(
         auxiliary_rows, (int, np.integer)
@@ -663,6 +704,8 @@ def _auxiliary(dataset: Dataset, auxiliary_rows: int, sealed: int | None) -> int
     head = _first_of_timestamp(dataset, int(auxiliary_rows))
     end = dataset.rows if sealed is None else sealed
     where = "the end" if sealed is None else "the sealed tail"
+    if confirm is not None:
+        end, where = confirm, "the confirmation range"
     if not 0 <= head < end:
         raise Refused(
             f"auxiliary_rows={auxiliary_rows} leaves no row to judge before {where} at "
@@ -716,11 +759,13 @@ def data_id(
     targets: Mapping[str, Any] | None = None,
     sealed_from: int | None = None,
     auxiliary_rows: int = 0,
+    confirm_from: int | None = None,
 ) -> str:
     """The content id of a dataset: its ``ts`` bytes, column names, dtypes and values
     (a string column by its strings), which columns are targets with their reveal lags
-    in seconds or a count of dates, the sealed tail's first row when it has one and
-    the auxiliary head's length when it has one.
+    in seconds or a count of dates, the sealed tail's first row when it has one, the
+    auxiliary head's length when it has one and the confirmation range's first row
+    when it has one.
     """
     ts = None if dataset.ts is None else identity.bytes_hash(dataset.ts.tobytes())
     columns = {
@@ -729,8 +774,9 @@ def data_id(
     }
     sealed = {} if sealed_from is None else {"sealed_from": sealed_from}
     head = {} if not auxiliary_rows else {"auxiliary_rows": auxiliary_rows}
+    confirm = {} if confirm_from is None else {"confirm_from": confirm_from}
     return identity.content_hash(
-        {"ts": ts, "columns": columns, "targets": targets, **sealed, **head}
+        {"ts": ts, "columns": columns, "targets": targets, **sealed, **head, **confirm}
     )
 
 

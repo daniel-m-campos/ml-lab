@@ -225,45 +225,91 @@ def refuse_auxiliary(evaluation: Evaluation, folds: list[Fold], auxiliary_rows: 
             )
 
 
-def refuse_sealed(evaluation: Evaluation, folds: list[Fold], sealed: int | None):
-    """A sealed tail is validated only by a sealed evaluation, a sealed evaluation
-    needs one and validates nothing else, and a fold trains on a tail row only after
-    an earlier fold of a sealed evaluation tested it.
+def refuse_sealed(
+    evaluation: Evaluation,
+    folds: list[Fold],
+    sealed: int | None,
+    confirm: int | None = None,
+):
+    """The rows held back are validated by the evaluation they are held for: a sealed
+    tail by a sealed evaluation, a confirmation range by a confirming one. Each needs
+    its rows and validates nothing else. An evaluation that is neither validates and
+    trains before both; a confirming one trains before its range and a sealed one
+    before its tail, the confirmation range included; and a fold trains on a row of
+    its own held rows only after an earlier fold of the evaluation tested it.
     """
     name = evaluation.name or evaluation.id
+    if evaluation.sealed and evaluation.confirm:
+        raise Refused(
+            f"evaluation {name} is both sealed and confirming; a confirming "
+            "evaluation scores the confirmation range and a sealed one the tail, so "
+            "declare one of each"
+        )
     if evaluation.sealed and sealed is None:
         raise Refused(
             f"evaluation {name} is sealed and dataset {evaluation.dataset_id} has no "
             "sealed tail; record the dataset with sealed_from"
         )
-    if sealed is None:
+    if evaluation.confirm and confirm is None:
+        raise Refused(
+            f"evaluation {name} is confirming and dataset {evaluation.dataset_id} has "
+            "no confirmation range; record the dataset with confirm_from"
+        )
+    if sealed is None and confirm is None:
         return
-    tested = np.zeros(max(s[1] for f in folds for s in (*f.train, f.test)), bool)
+    end = max(s[1] for f in folds for s in (*f.train, f.test))
+    tail = end if sealed is None else sealed
+    first = tail if confirm is None else confirm
+    own = tail if evaluation.sealed else first
+    kind, rows = ("sealed", "sealed tail")
+    if confirm is not None and not evaluation.sealed:
+        kind, rows = ("confirming", "confirmation range")
+    tested = np.zeros(end, bool)
     for fold in folds:
         lo, hi = fold.test
-        if evaluation.sealed and lo < sealed:
+        if evaluation.confirm and lo < first:
+            raise Refused(
+                f"evaluation {name} is confirming and fold {fold.label} validates "
+                f"rows {lo} to {hi}, before row {first} where the dataset's "
+                f"confirmation range starts; a confirming evaluation validates that "
+                f"range only, so start its folds at row {first} or later"
+            )
+        if evaluation.confirm and hi > tail:
+            raise Refused(
+                f"evaluation {name} is confirming and fold {fold.label} validates "
+                f"rows {lo} to {hi}, past row {tail} where the dataset's sealed "
+                f"tail starts; end its folds by row {tail}"
+            )
+        if not evaluation.once and confirm is not None and hi > first:
+            raise Refused(
+                f"evaluation {name} is not confirming and fold {fold.label} validates "
+                f"rows {lo} to {hi}, past row {first} where the dataset's "
+                f"confirmation range starts; end its folds by row {first}, or "
+                "declare Evaluation(confirm=True)"
+            )
+        if evaluation.sealed and lo < tail:
             raise Refused(
                 f"evaluation {name} is sealed and fold {fold.label} validates rows "
-                f"{lo} to {hi}, before row {sealed} where the dataset's sealed tail "
+                f"{lo} to {hi}, before row {tail} where the dataset's sealed tail "
                 f"starts; a sealed evaluation validates the tail only, so start its "
-                f"folds at row {sealed} or later"
+                f"folds at row {tail} or later"
             )
-        if not evaluation.sealed and hi > sealed:
+        if not evaluation.once and hi > tail:
             raise Refused(
                 f"evaluation {name} is not sealed and fold {fold.label} validates rows "
-                f"{lo} to {hi}, past row {sealed} where the dataset's sealed tail "
-                f"starts; end its folds by row {sealed}, or declare "
+                f"{lo} to {hi}, past row {tail} where the dataset's sealed tail "
+                f"starts; end its folds by row {tail}, or declare "
                 "Evaluation(sealed=True)"
             )
         for a, b in fold.train:
-            if b > sealed and not tested[max(a, sealed) : b].all():
+            if b > own and not tested[max(a, own) : b].all():
                 raise Refused(
                     f"evaluation {name} fold {fold.label} trains on rows {a} to {b}, "
-                    f"past row {sealed} where the dataset's sealed tail starts; end "
-                    f"its train segments by row {sealed}, or by the end of what an "
-                    "earlier fold of a sealed evaluation tested"
+                    f"past row {own} where the dataset's {rows} starts; end "
+                    f"its train segments by row {own}, or by the end of what an "
+                    f"earlier fold of a {kind} evaluation tested"
                 )
-        if evaluation.sealed:
+        if evaluation.once:
             tested[lo:hi] = True
 
 
