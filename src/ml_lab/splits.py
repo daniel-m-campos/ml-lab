@@ -17,6 +17,7 @@ Examples
 >>> BlockedKFold(n_splits=5, embargo_rows=600).folds(dataset)[2].label  # doctest: +SKIP
 'block 2'
 >>> inner, valid = inner_split(dataset, train, 0.1)  # inside fit  # doctest: +SKIP
+>>> inner, valid = inner_split(dataset, judged(dataset, train), 0.1)  # doctest: +SKIP
 >>> oof_folds(dataset, train, "block 2")[0].label  # doctest: +SKIP
 'block 2 oof 0'
 """
@@ -353,6 +354,27 @@ def inner_split(
             f"validation row {at}; ask for a smaller validation"
         )
     return inner, (at, end)
+
+
+def judged(dataset: Dataset | FitView, train: Segments) -> Segments:
+    """The train segments without the dataset's auxiliary head: the rows of the kind
+    a model is judged on. A fit that should not learn from the head trains on these.
+
+    Examples
+    --------
+    >>> judged(dataset, ((0, 500), (700, 900)))  # a head of 200 rows  # doctest: +SKIP
+    ((200, 500), (700, 900))
+    """
+    head = dataset.auxiliary_rows
+    return tuple((max(lo, head), hi) for lo, hi in train if hi > head)
+
+
+def auxiliary(dataset: Dataset | FitView, train: Segments) -> Segments:
+    """The part of the train segments inside the dataset's auxiliary head: the rows a
+    fit may learn from apart from the ones it is judged on, empty without a head.
+    """
+    head = dataset.auxiliary_rows
+    return tuple((lo, min(hi, head)) for lo, hi in train if lo < head)
 
 
 def oof_folds(dataset: FitView, train: Segments, label: str = "") -> list[Fold]:
