@@ -18,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import platform
 import py_compile
 import re
 import shutil
@@ -791,6 +792,34 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
     assert "vs ridge_1m" in capsys.readouterr().out
     assert cli.main([*args, "--reference", "nope"]) == 1
     assert "matches 0 of the pipelines run" in capsys.readouterr().err
+
+
+def test_a_pair_whose_fits_ran_on_two_hosts_is_flagged(
+    ledger, dataset, scratch, capsys, monkeypatch
+):
+    module = scratch / "hosts.py"
+    module.write_text(
+        "from tests import synthetic\n"
+        "pipelines = [synthetic.ridge(1), synthetic.ridge(3)]\n"
+        "def evaluations(d):\n    return [synthetic.evaluation(d)]\n"
+    )
+    evaluation = synthetic.evaluation(dataset)
+    _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
+    monkeypatch.setattr(platform, "node", lambda: "another-host")
+    args = ["--root", str(ledger.root), "run", str(module), "--reference", "ridge_1m"]
+    assert cli.main(args) == 0
+    assert re.search(r"vs ridge_1m \(fits on several hosts\)", capsys.readouterr().out)
+    flagged = {
+        (r["name"], r["reference_name"]): r["mixed_hosts"]
+        for r in ledger.sql(
+            "SELECT name, reference_name, mixed_hosts FROM head_to_head "
+            "WHERE metric = 'pnl'"
+        )
+    }
+    assert flagged[("ridge_3m", "ridge_1m")] == flagged[("ridge_6m", "ridge_3m")] == 1
+    assert flagged[("ridge_6m", "ridge_1m")] == flagged[("ridge_1m", "ridge_6m")] == 0
+    hosts = {r["hosts"] for r in ledger.sql("SELECT hosts FROM score_host")}
+    assert hosts == {1}
 
 
 def test_a_dry_run_counts_shared_work_once_as_the_run_does(

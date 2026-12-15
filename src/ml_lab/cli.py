@@ -239,7 +239,8 @@ def _summary(
 ) -> list[str]:
     """One line per scored pipeline and metric: the fold mean and spread from
     ``board``, the fit seconds the score stands on, against ``reference`` the paired
-    t and wins from ``head_to_head``, and the fits' numeric facts as ranges.
+    t and wins from ``head_to_head``, marked when the pair's fits ran on several
+    hosts, and the fits' numeric facts as ranges.
     """
     if not pipelines:
         return []
@@ -265,7 +266,8 @@ def _summary(
         paired = {
             (r["metric"], r["pipeline"]): r
             for r in ledger.sql(
-                "SELECT metric, pipeline, t, wins, n_folds FROM head_to_head "
+                "SELECT metric, pipeline, t, wins, n_folds, mixed_hosts "
+                "FROM head_to_head "
                 f"WHERE evaluation = ? AND reference = ? AND pipeline IN ({marks})",
                 (evaluation.id, reference.id, *ids),
             )
@@ -287,6 +289,8 @@ def _summary(
                 f"; t {_number(pair['t'], '+')}, wins {pair['wins']}/{pair['n_folds']} "
                 f"vs {against}"
             )
+            if pair["mixed_hosts"]:
+                line += " (fits on several hosts)"
         if cost is not None:
             facts = _fact_ranges(json.loads(cost["facts"]))
             line += f"; {facts}" if facts else ""

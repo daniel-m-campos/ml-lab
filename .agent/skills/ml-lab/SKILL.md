@@ -69,7 +69,7 @@ sqlite3 -readonly $ML_LAB_ROOT/ml_lab.sqlite "SELECT evaluation_name, reference_
 
 `board` holds one row per pipeline, evaluation and metric; `head_to_head` holds the paired fold differences between a pipeline and a reference, with the paired t. `event_fit`, `event_feature`, `event_prediction`, `event_score` and `event_run` are the building blocks, and a run records the commit, dirty diff, host and the tool's commit.
 
-A number reproduces on the host that produced it; across hosts, boosters and solvers differ beyond the fourth digit, and a dataset id can differ across operating systems when the ingest does float math. Compare within one ledger on one host.
+A number reproduces on the host that produced it; across hosts, boosters and solvers differ beyond the fourth digit, and a dataset id can differ across operating systems when the ingest does float math. Compare within one ledger on one host: `head_to_head.mixed_hosts` is 1 when a pair's fits ran on more than one, and the run summary says so. When agents work on several machines, refit the reference on each, or fit every finalist on one, before a small delta is read.
 
 ## Notes and frictions
 
