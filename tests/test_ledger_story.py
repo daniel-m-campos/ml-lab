@@ -778,7 +778,10 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
     args = ["--root", str(ledger.root), "run", str(shared)]
     assert cli.main([*args, "--reference", "ridge_1m"]) == 0
     out = capsys.readouterr().out
-    line = r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; t [+-]\S+, wins "
+    line = (
+        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; "
+        r"delta [+-]\S+ ±\S+, t [+-]\S+, wins "
+    )
     assert re.search(line + r"\d+/\d+ vs ridge_1m$", out, re.M), out
     assert cli.main(args) == 0
     assert re.search(
