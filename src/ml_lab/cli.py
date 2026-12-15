@@ -189,8 +189,8 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
             scored = [p for p in live if p.id not in report.failed_ids]
             for line in _summary(ledger, evaluation, scored, reference):
                 print(line)
-        if evaluation.confirm:
-            print(_confirmed(ledger, evaluation))
+        if evaluation.val:
+            print(_val_reads(ledger, evaluation))
     if len(evaluations) > 1:
         verb = "would compute" if args.dry_run else "computed"
         print(
@@ -304,16 +304,16 @@ def _summary(
     return lines
 
 
-def _confirmed(ledger: Ledger, evaluation: Evaluation) -> str:
-    """How many pipelines the confirming evaluation has scored, so a reader sees how
-    often the confirmation range has been read.
+def _val_reads(ledger: Ledger, evaluation: Evaluation) -> str:
+    """How many pipelines the val evaluation has scored, so a reader sees how
+    often the val range has been read.
     """
     (row,) = ledger.sql(
         "SELECT COUNT(DISTINCT pipeline) AS n FROM event_score WHERE evaluation = ?",
         (evaluation.id,),
     )
     plural = "" if row["n"] == 1 else "s"
-    return f"  confirmation range: {row['n']} pipeline{plural} scored on it so far"
+    return f"  val range: {row['n']} pipeline{plural} scored on it so far"
 
 
 def _fact_ranges(facts: list[str | None]) -> str:
