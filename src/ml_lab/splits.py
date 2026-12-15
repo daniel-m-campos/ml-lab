@@ -197,11 +197,11 @@ class CalendarWalkForward:
 class BlockedKFold:
     """``n_splits`` contiguous blocks over the first ``train_size`` of rows, the rows
     ``Holdout(train_size)`` trains on; each is scored once with the rest as train.
-    ``train_size`` is a fraction of the rows, or an int, that many rows, so a sealed
-    tail is named by its first row and the cut cannot round past it. ``embargo_rows``
+    ``train_size`` is a fraction of the rows, or an int, that many rows, so a test
+    range is named by its first row and the cut cannot round past it. ``embargo_rows``
     cuts the train side: it drops that many train rows on either side of the scored
     block. With ``group``, a column whose groups are contiguous, every cut moves to
-    the first row of its group, so no group is split. The dataset's auxiliary rows
+    the first row of its group, so no group is split. The dataset's external rows
     are train in every fold and never scored: the blocks tile the rows after them,
     so they match a split of the judged rows alone row for row.
     """
@@ -215,15 +215,19 @@ class BlockedKFold:
         _require(n_splits=(self.n_splits, 2), embargo_rows=(self.embargo_rows, 0))
         starts = _group_starts(dataset, self.group)
         n = _snap(dataset, _train_rows(dataset, self.train_size), starts)
-        head = dataset.auxiliary_rows
-        if head >= n:
+        n_external = dataset.external_rows
+        if n_external >= n:
             raise Refused(
                 f"train_size={self.train_size!r} ends the split at row {n}, inside the "
-                f"dataset's {head} auxiliary rows, which are never scored; make it "
-                f"larger than {head}"
+                f"dataset's {n_external} external rows, which are never scored; make "
+                f"it larger than {n_external}"
             )
         bounds = [
-            _snap(dataset, head + round(i * (n - head) / self.n_splits), starts)
+            _snap(
+                dataset,
+                n_external + round(i * (n - n_external) / self.n_splits),
+                starts,
+            )
             for i in range(self.n_splits + 1)
         ]
         out = []
@@ -242,9 +246,9 @@ class BlockedKFold:
 class Holdout:
     """One fold: the first ``train_size`` of rows train and the rest is scored, or
     with ``test_size`` the rows from the cut up to that many after it, so a
-    confirmation range that ends at a sealed tail is named by its length.
+    val range that ends at a test range is named by its length.
     ``train_size`` and ``test_size`` are a fraction of the rows, or an int, that many
-    rows, so a sealed tail is named by its first row. ``embargo_rows`` cuts the test
+    rows, so a test range is named by its first row. ``embargo_rows`` cuts the test
     side: it drops that many rows after the cut from the scored range. With
     ``group``, a column whose groups are contiguous, the cut and the end move to the
     first row of their group.
@@ -285,7 +289,7 @@ def inner_split(
     the tail of the last train segment, its start snapped to the first row of its
     timestamp, or that whole segment when it holds no more rows than asked and
     earlier segments remain to train on, as the inner train of an out-of-fold block
-    can; it never reaches into the dataset's auxiliary rows, which are judged by no
+    can; it never reaches into the dataset's external rows, which are judged by no
     evaluation. The inner train is the train segments before it, purged as the
     evaluation purges: the view's embargo, then every row whose label the view's
     reveal lags say is not known when the validation starts, so a round count chosen
@@ -332,11 +336,11 @@ def inner_split(
             f"validation {validation!r}: a count of rows, or a fraction in (0, 1)"
         )
     start, end = train[-1]
-    head = dataset.auxiliary_rows
-    start = max(start, head)
+    n_external = dataset.external_rows
+    start = max(start, n_external)
     at = _snap(dataset, max(end - held, start))
     if at >= end or (at <= start and len(train) == 1):
-        where = f" after the dataset's {head} auxiliary rows" if head else ""
+        where = f" after the dataset's {n_external} external rows" if n_external else ""
         raise Refused(
             f"validation of {held} rows leaves no inner train or no validation in the "
             f"last train segment {train[-1]}{where}; ask for fewer rows or a smaller "
@@ -357,24 +361,25 @@ def inner_split(
 
 
 def judged(dataset: Dataset | FitView, train: Segments) -> Segments:
-    """The train segments without the dataset's auxiliary head: the rows of the kind
-    a model is judged on. A fit that should not learn from the head trains on these.
+    """The train segments without the dataset's external rows: the rows of the kind
+    a model is judged on. A fit that should not learn from the external rows trains
+    on these.
 
     Examples
     --------
-    >>> judged(dataset, ((0, 500), (700, 900)))  # a head of 200 rows  # doctest: +SKIP
+    >>> judged(dataset, ((0, 500), (700, 900)))  # 200 external rows  # doctest: +SKIP
     ((200, 500), (700, 900))
     """
-    head = dataset.auxiliary_rows
-    return tuple((max(lo, head), hi) for lo, hi in train if hi > head)
+    n_external = dataset.external_rows
+    return tuple((max(lo, n_external), hi) for lo, hi in train if hi > n_external)
 
 
-def auxiliary(dataset: Dataset | FitView, train: Segments) -> Segments:
-    """The part of the train segments inside the dataset's auxiliary head: the rows a
-    fit may learn from apart from the ones it is judged on, empty without a head.
+def external(dataset: Dataset | FitView, train: Segments) -> Segments:
+    """The part of the train segments inside the dataset's external rows: the rows a
+    fit may learn from apart from the ones it is judged on, empty without any.
     """
-    head = dataset.auxiliary_rows
-    return tuple((lo, min(hi, head)) for lo, hi in train if lo < head)
+    n_external = dataset.external_rows
+    return tuple((lo, min(hi, n_external)) for lo, hi in train if lo < n_external)
 
 
 def oof_folds(dataset: FitView, train: Segments, label: str = "") -> list[Fold]:
@@ -382,9 +387,9 @@ def oof_folds(dataset: FitView, train: Segments, label: str = "") -> list[Fold]:
     that trains on the other train rows and predicts the block: the out-of-fold
     predictions a learned blend receives.
 
-    The blocks tile the train rows after the dataset's auxiliary rows in order, cut
+    The blocks tile the train rows after the dataset's external rows in order, cut
     over the segments as one row range, every inner bound snapped to the first row of
-    its timestamp; the auxiliary rows stay in every block's train, as they do in
+    its timestamp; the external rows stay in every block's train, as they do in
     every fold's. A block's train is purged on both sides as the evaluation purges:
     the view's embargo before and after the block, and before it every row whose
     label the view's reveal lags say is not known when the block starts. A block the
@@ -409,16 +414,16 @@ def oof_folds(dataset: FitView, train: Segments, label: str = "") -> list[Fold]:
     Raises
     ------
     Refused
-        When ``train`` holds fewer rows after the auxiliary rows than blocks, a block
+        When ``train`` holds fewer rows after the external rows than blocks, a block
         comes out empty, or the purge leaves a block no train row.
     """
-    head = dataset.auxiliary_rows
-    judged = tuple((max(lo, head), hi) for lo, hi in train if hi > head)
+    n_external = dataset.external_rows
+    judged = tuple((max(lo, n_external), hi) for lo, hi in train if hi > n_external)
     rows = sum(hi - lo for lo, hi in judged)
     if not judged or rows < OOF_SPLITS:
         raise Refused(
-            f"out-of-fold predictions cut the train rows after the dataset's {head} "
-            f"auxiliary rows into {OOF_SPLITS} blocks, {rows} rows given"
+            "out-of-fold predictions cut the train rows after the dataset's "
+            f"{n_external} external rows into {OOF_SPLITS} blocks, {rows} rows given"
         )
     bounds = [judged[0][0]]
     bounds += [

@@ -240,9 +240,9 @@ def inner_fit(dataset: FitView, train: Segments, config: RidgeConfig) -> Fitted:
 
 
 def headed_fit(dataset: FitView, train: Segments, config: RidgeConfig) -> Fitted:
-    """Records the dataset's auxiliary head the view carries."""
+    """Records the dataset's external rows the view carries."""
     return Fitted(
-        ridge_fit(dataset, train, config), {"auxiliary_rows": dataset.auxiliary_rows}
+        ridge_fit(dataset, train, config), {"external_rows": dataset.external_rows}
     )
 
 

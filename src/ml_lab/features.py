@@ -150,7 +150,7 @@ class Features:
                 names,
                 stores,
                 reveal=self.run.dataset.reveal,
-                auxiliary_rows=self.run.dataset.auxiliary_rows,
+                external_rows=self.run.dataset.external_rows,
             )
         return self._featured.upto(cut)
 
@@ -192,7 +192,7 @@ class Features:
                 if k in revealed or k not in self.run.targets
             },
             self.run.dataset.ts,
-            auxiliary_rows=self.run.dataset.auxiliary_rows,
+            external_rows=self.run.dataset.external_rows,
         )
         ref = identity.function_ref(function)
         planned = _planned(self.run.ledger, feature_id)

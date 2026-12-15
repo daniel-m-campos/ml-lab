@@ -410,7 +410,7 @@ def test_record_refuses_no_targets_and_a_column_that_is_not_1d(ledger):
         _record(ledger, wide)
 
 
-def test_a_sealed_tail_starts_at_a_row_kept_in_the_payload_and_the_id(ledger):
+def test_a_test_range_starts_at_a_row_kept_in_the_payload_and_the_id(ledger):
     open_id = _record(ledger, _dataset())
     by_row = record(
         ledger,
@@ -418,7 +418,7 @@ def test_a_sealed_tail_starts_at_a_row_kept_in_the_payload_and_the_id(ledger):
         source="s",
         params={},
         targets=("y",),
-        sealed_from=40,
+        test_from=40,
     )
     by_date = record(
         ledger,
@@ -426,32 +426,32 @@ def test_a_sealed_tail_starts_at_a_row_kept_in_the_payload_and_the_id(ledger):
         source="s",
         params={},
         targets=("y",),
-        sealed_from="2025-01-02T15:30",
+        test_from="2025-01-02T15:30",
     )
     assert by_row == by_date != open_id
-    assert ledger.latest(Event.DATASET, by_row)["payload"]["sealed_from"] == 40
-    assert ledger.latest(Event.DATASET, open_id)["payload"]["sealed_from"] is None
-    with pytest.raises(Refused, match="a sealed tail starts after the first row"):
+    assert ledger.latest(Event.DATASET, by_row)["payload"]["test_from"] == 40
+    assert ledger.latest(Event.DATASET, open_id)["payload"]["test_from"] is None
+    with pytest.raises(Refused, match="a test range starts after the first row"):
         record(
             ledger,
             _dataset(),
             source="s",
             params={},
             targets=("y",),
-            sealed_from="2026-01-01",
+            test_from="2026-01-01",
         )
 
 
-def test_a_sealed_row_inside_a_timestamp_starts_at_its_first_row(ledger):
+def test_a_test_from_row_inside_a_timestamp_starts_at_its_first_row(ledger):
     clock = np.datetime64("2025-01-01", "ns") + np.repeat(np.arange(12), 4).astype(
         "timedelta64[h]"
     )
     rows = Dataset(_dataset().columns, clock)
     kwargs = {"source": "s", "params": {}, "targets": ("y",)}
-    by_row = record(ledger, rows, sealed_from=22, **kwargs)
-    by_date = record(ledger, rows, sealed_from="2025-01-01T05:00", **kwargs)
+    by_row = record(ledger, rows, test_from=22, **kwargs)
+    by_date = record(ledger, rows, test_from="2025-01-01T05:00", **kwargs)
     assert by_row == by_date
-    assert ledger.latest(Event.DATASET, by_row)["payload"]["sealed_from"] == 20
+    assert ledger.latest(Event.DATASET, by_row)["payload"]["test_from"] == 20
 
 
 def test_an_integer_reveal_lag_counts_dates_with_rows(ledger):
@@ -983,8 +983,8 @@ def test_a_kfold_stops_where_holdout_cuts_and_keeps_its_id(ledger, dataset):
     ) == identity.content_hash(splits.BlockedKFold(n_splits=5, train_size=1.0))
 
 
-def test_a_kfold_tiles_the_rows_after_the_auxiliary_head_and_never_scores_it():
-    dataset = Dataset({"x": np.zeros(70)}, auxiliary_rows=10)
+def test_a_kfold_tiles_the_rows_after_the_external_rows_and_never_scores_it():
+    dataset = Dataset({"x": np.zeros(70)}, external_rows=10)
     folds = splits.BlockedKFold(n_splits=3).folds(dataset)
     assert [f.test for f in folds] == [(10, 30), (30, 50), (50, 70)]
     assert all(f.train[0][0] == 0 and f.train[0][1] >= 10 for f in folds)
@@ -992,46 +992,46 @@ def test_a_kfold_tiles_the_rows_after_the_auxiliary_head_and_never_scores_it():
     assert [(lo - 10, hi - 10) for f in folds for lo, hi in [f.test]] == [
         f.test for f in plain
     ]
-    with pytest.raises(Refused, match="inside the dataset's 10 auxiliary rows"):
+    with pytest.raises(Refused, match="inside the dataset's 10 external rows"):
         splits.BlockedKFold(n_splits=3, train_size=10).folds(dataset)
 
 
-def test_the_out_of_fold_cut_skips_the_auxiliary_head_and_trains_on_it():
-    view = FitView(Dataset({"x": np.zeros(70)}, auxiliary_rows=10), ((0, 70),))
+def test_the_out_of_fold_cut_skips_the_external_rows_and_trains_on_it():
+    view = FitView(Dataset({"x": np.zeros(70)}, external_rows=10), ((0, 70),))
     folds = splits.oof_folds(view, ((0, 70),), "block 0")
     assert [f.test for f in folds] == [(10, 22), (22, 34), (34, 46), (46, 58), (58, 70)]
     assert folds[0].train == ((0, 10), (22, 70))
     assert folds[-1].train == ((0, 58),)
     assert splits.inner_split(view, ((0, 70),), 30) == (((0, 40),), (40, 70))
-    with pytest.raises(Refused, match="after the dataset's 10 auxiliary rows"):
+    with pytest.raises(Refused, match="after the dataset's 10 external rows"):
         splits.inner_split(view, ((0, 70),), 65)
 
 
-def test_an_auxiliary_head_is_recorded_snapped_and_enters_the_id(ledger):
+def test_external_rows_is_recorded_snapped_and_enters_the_id(ledger):
     open_id = _record(ledger, _dataset())
     kwargs: dict[str, Any] = {"source": "s", "params": {}, "targets": ("y",)}
-    headed = record(ledger, _dataset(), auxiliary_rows=4, **kwargs)
+    headed = record(ledger, _dataset(), external_rows=4, **kwargs)
     assert headed != open_id
-    assert ledger.latest(Event.DATASET, headed)["payload"]["auxiliary_rows"] == 4
-    assert load(ledger, headed).auxiliary_rows == 4
-    assert load(ledger, open_id).auxiliary_rows == 0
-    heads = ledger.sql("SELECT id, auxiliary_rows FROM event_dataset")
-    assert {r["id"]: r["auxiliary_rows"] for r in heads} == {open_id: 0, headed: 4}
+    assert ledger.latest(Event.DATASET, headed)["payload"]["external_rows"] == 4
+    assert load(ledger, headed).external_rows == 4
+    assert load(ledger, open_id).external_rows == 0
+    heads = ledger.sql("SELECT id, external_rows FROM event_dataset")
+    assert {r["id"]: r["external_rows"] for r in heads} == {open_id: 0, headed: 4}
     clock = np.datetime64("2025-01-01", "ns") + np.repeat(np.arange(12), 4).astype(
         "timedelta64[h]"
     )
     snapped = record(
-        ledger, Dataset(_dataset().columns, clock), auxiliary_rows=22, **kwargs
+        ledger, Dataset(_dataset().columns, clock), external_rows=22, **kwargs
     )
-    assert ledger.latest(Event.DATASET, snapped)["payload"]["auxiliary_rows"] == 20
+    assert ledger.latest(Event.DATASET, snapped)["payload"]["external_rows"] == 20
     with pytest.raises(
-        Refused, match="no row to judge before the sealed tail at row 40"
+        Refused, match="no row to judge before the test range at row 40"
     ):
-        record(ledger, _dataset(), auxiliary_rows=40, sealed_from=40, **kwargs)
+        record(ledger, _dataset(), external_rows=40, test_from=40, **kwargs)
     with pytest.raises(Refused, match="no row to judge before the end at row 48"):
-        record(ledger, _dataset(), auxiliary_rows=48, **kwargs)
+        record(ledger, _dataset(), external_rows=48, **kwargs)
     with pytest.raises(TypeError, match="a count of leading rows"):
-        record(ledger, _dataset(), auxiliary_rows=kwargs.get("none", 4.0), **kwargs)
+        record(ledger, _dataset(), external_rows=kwargs.get("none", 4.0), **kwargs)
 
 
 def _headed(ledger: Ledger, head: int = 200) -> tuple[str, int]:
@@ -1044,12 +1044,12 @@ def _headed(ledger: Ledger, head: int = 200) -> tuple[str, int]:
         source="synthetic",
         params={"head": head},
         targets=(synthetic.TARGET,),
-        auxiliary_rows=head,
+        external_rows=head,
     )
     return dataset, rows.rows
 
 
-def test_an_evaluation_that_scores_an_auxiliary_row_is_refused(ledger):
+def test_an_evaluation_that_scores_an_external_row_is_refused(ledger):
     dataset, n = _headed(ledger)
     split = splits.Holdout(train_size=100)
     with pytest.raises(
@@ -1059,7 +1059,7 @@ def test_an_evaluation_that_scores_an_auxiliary_row_is_refused(ledger):
         _run(ledger, synthetic.evaluation(dataset, split=split), synthetic.ridge(1))
 
 
-def test_a_fit_reads_the_auxiliary_head_on_its_view(ledger):
+def test_a_fit_reads_the_external_rows_on_its_view(ledger):
     dataset, n = _headed(ledger)
     split = splits.BlockedKFold(n_splits=3)
     folds = split.folds(load(ledger, dataset))
@@ -1069,27 +1069,27 @@ def test_a_fit_reads_the_auxiliary_head_on_its_view(ledger):
     )
     assert not _run(ledger, synthetic.evaluation(dataset, split=split), headed).failed
     facts = ledger.sql(
-        "SELECT json_extract(facts, '$.auxiliary_rows') AS head FROM event_fit "
+        "SELECT json_extract(facts, '$.external_rows') AS head FROM event_fit "
         "WHERE pipeline = ?",
         (headed.id,),
     )
     assert len(facts) == 3 and all(r["head"] == 200 for r in facts)
 
 
-def test_a_fit_with_features_reads_the_auxiliary_head_on_its_view(ledger):
+def test_a_fit_with_features_reads_the_external_rows_on_its_view(ledger):
     dataset, n = _headed(ledger)
     rows = load(ledger, dataset)
     train = ((0, 300), (400, n))
     assert splits.judged(rows, train) == ((200, 300), (400, n))
-    assert splits.auxiliary(rows, train) == ((0, 200),)
+    assert splits.external(rows, train) == ((0, 200),)
     assert splits.judged(rows, ((0, 150),)) == ()
-    assert splits.auxiliary(rows, ((250, n),)) == ()
+    assert splits.external(rows, ((250, n),)) == ()
     split = splits.BlockedKFold(n_splits=3)
     headed = dataclasses.replace(synthetic.ridge(0), fit=synthetic.headed_fit)
     featured = synthetic.featured(headed, synthetic.doubled_f0, "headed_x2")
     assert not _run(ledger, synthetic.evaluation(dataset, split=split), featured).failed
     facts = ledger.sql(
-        "SELECT json_extract(facts, '$.auxiliary_rows') AS head FROM event_fit "
+        "SELECT json_extract(facts, '$.external_rows') AS head FROM event_fit "
         "WHERE pipeline = ?",
         (featured.id,),
     )
@@ -2324,22 +2324,22 @@ def test_folds_sharing_a_label_fit_apart_and_a_split_refuses_them(ledger, datase
         splits._at_least(TwinLabelSplit().folds(None), 1)
 
 
-def test_a_sealed_tail_is_validated_by_a_sealed_evaluation_once(ledger):
+def test_a_test_range_is_validated_by_a_test_evaluation_once(ledger):
     rows = synthetic.generate(
         start="2025-01-01", months=12, rows_per_day=20, seed=7, drift_at="2025-07-01"
     )
     dataset = record(
         ledger,
         rows,
-        source="sealed",
+        source="test",
         params={},
         targets=(synthetic.TARGET,),
-        sealed_from="2025-11-01",
+        test_from="2025-11-01",
     )
     tail = load(ledger, dataset).index_of("2025-11-01")
     with pytest.raises(
         Refused,
-        match=rf"not sealed and fold 2025-11-01 validates rows {tail} to \d+, past "
+        match=rf"not a test .* fold 2025-11-01 validates rows {tail} to \d+, past "
         rf"row {tail}",
     ):
         _run(ledger, synthetic.evaluation(dataset), synthetic.ridge(1))
@@ -2348,7 +2348,7 @@ def test_a_sealed_tail_is_validated_by_a_sealed_evaluation_once(ledger):
     validation = synthetic.evaluation(dataset, split=ended)
     assert _run(ledger, validation, synthetic.ridge(1)).scores_recorded == 1
     after = dataclasses.replace(month, first_cutoff="2025-11-01", min_folds=2)
-    test = dataclasses.replace(synthetic.evaluation(dataset, split=after), sealed=True)
+    test = dataclasses.replace(synthetic.evaluation(dataset, split=after), test=True)
     assert _run(ledger, test, synthetic.ridge(1)).scores_recorded == 1
     assert _run(ledger, test, synthetic.ridge(1)).scores_reused == 1
     scorer = dataclasses.replace(test.scorer, directions={"pnl": "min"})
@@ -2356,13 +2356,15 @@ def test_a_sealed_tail_is_validated_by_a_sealed_evaluation_once(ledger):
     for dry in (True, False):
         error = _run(ledger, again, synthetic.ridge(1), dry=dry).failed["ridge_1m"]
         assert re.search(
-            rf"sealed evaluation {test.id} already scored pipeline ridge_1m as score "
-            r"\w+; a sealed evaluation scores each pipeline once",
+            rf"test evaluation {test.id} already scored pipeline ridge_1m as score "
+            r"\w+; a test evaluation scores each pipeline once",
             error,
         )
-    unsealed = synthetic.evaluation(synthetic.dataset(ledger))
-    with pytest.raises(Refused, match="is sealed and dataset .* has no sealed tail"):
-        _run(ledger, dataclasses.replace(unsealed, sealed=True), synthetic.ridge(1))
+    without_test = synthetic.evaluation(synthetic.dataset(ledger))
+    with pytest.raises(
+        Refused, match="is a test evaluation and dataset .* has no test range"
+    ):
+        _run(ledger, dataclasses.replace(without_test, test=True), synthetic.ridge(1))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2374,23 +2376,25 @@ class RowsSplit:
         return [splits.Fold("rows", self.train, self.test)]
 
 
-def _sealed(ledger: Ledger, generate=synthetic.generate) -> tuple[str, int, int]:
+def _with_test(ledger: Ledger, generate=synthetic.generate) -> tuple[str, int, int]:
     rows = generate(
         start="2025-01-01", months=4, rows_per_day=4, seed=7, drift_at="2025-03-01"
     )
     dataset = record(
         ledger,
         rows,
-        source="sealed",
+        source="test",
         params={},
         targets=(synthetic.TARGET,),
-        sealed_from="2025-04-01",
+        test_from="2025-04-01",
     )
     return dataset, rows.index_of("2025-04-01"), rows.rows
 
 
-def test_an_evaluation_that_is_not_sealed_trains_before_the_tail(ledger):
-    dataset, tail, n = _sealed(ledger)
+def test_an_evaluation_that_is_not_a_test_evaluation_trains_before_the_test_range(
+    ledger,
+):
+    dataset, tail, n = _with_test(ledger)
     split = RowsSplit(((0, 200), (tail, n)), (200, tail))
     with pytest.raises(
         Refused, match=rf"fold rows trains on rows {tail} to {n}, past row {tail}"
@@ -2398,13 +2402,13 @@ def test_an_evaluation_that_is_not_sealed_trains_before_the_tail(ledger):
         _run(ledger, synthetic.evaluation(dataset, split=split), synthetic.ridge(1))
 
 
-def test_a_sealed_evaluation_validates_the_tail_and_trains_before_it(ledger):
-    dataset, tail, n = _sealed(ledger)
+def test_a_test_evaluation_validates_the_test_range_and_trains_before_it(ledger):
+    dataset, tail, n = _with_test(ledger)
     refused = {
-        rf"sealed and fold rows validates rows 200 to {n}, before row {tail}": (
+        rf"is a test .* fold rows validates rows 200 to {n}, before row {tail}": (
             RowsSplit(((0, 200),), (200, n))
         ),
-        rf"sealed and fold rows validates rows 200 to 300, before row {tail}": (
+        rf"is a test .* fold rows validates rows 200 to 300, before row {tail}": (
             RowsSplit(((0, 200),), (200, 300))
         ),
         rf"fold rows trains on rows 0 to {tail + 40}, past row {tail}": (
@@ -2414,150 +2418,145 @@ def test_a_sealed_evaluation_validates_the_tail_and_trains_before_it(ledger):
     for message, split in refused.items():
         test = synthetic.evaluation(dataset, split=split)
         with pytest.raises(Refused, match=message):
-            _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
+            _run(ledger, dataclasses.replace(test, test=True), synthetic.ridge(1))
     test = synthetic.evaluation(dataset, split=RowsSplit(((0, tail),), (tail, n)))
-    report = _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
+    report = _run(ledger, dataclasses.replace(test, test=True), synthetic.ridge(1))
     assert report.scores_recorded == 1
 
 
-def _confirmed(ledger: Ledger, sealed: bool = True) -> tuple[str, int, int, int]:
+def _with_val(ledger: Ledger, test: bool = True) -> tuple[str, int, int, int]:
     rows = synthetic.generate(
         start="2025-01-01", months=4, rows_per_day=4, seed=7, drift_at="2025-03-01"
     )
     dataset = record(
         ledger,
         rows,
-        source="confirmed",
+        source="with_val",
         params={},
         targets=(synthetic.TARGET,),
-        confirm_from="2025-03-01",
-        sealed_from="2025-04-01" if sealed else None,
+        val_from="2025-03-01",
+        test_from="2025-04-01" if test else None,
     )
-    tail = rows.index_of("2025-04-01") if sealed else rows.rows
+    tail = rows.index_of("2025-04-01") if test else rows.rows
     return dataset, rows.index_of("2025-03-01"), tail, rows.rows
 
 
-def test_a_confirmation_range_is_recorded_before_the_tail_and_enters_the_id(ledger):
+def test_a_val_range_is_recorded_before_the_test_range_and_enters_the_id(ledger):
     rows = _dataset()
     kwargs = {"source": "rows", "params": {}, "targets": ("y",)}
     plain = record(ledger, rows, **kwargs)
-    confirmed = record(ledger, rows, confirm_from=30, sealed_from=40, **kwargs)
-    assert confirmed != plain != record(ledger, rows, sealed_from=40, **kwargs)
-    assert ledger.latest(Event.DATASET, confirmed)["payload"]["confirm_from"] == 30
-    assert ledger.latest(Event.DATASET, plain)["payload"]["confirm_from"] is None
-    listed = ledger.sql("SELECT id, confirm_from FROM event_dataset")
-    assert {r["id"]: r["confirm_from"] for r in listed}[confirmed] == 30
+    with_val = record(ledger, rows, val_from=30, test_from=40, **kwargs)
+    assert with_val != plain != record(ledger, rows, test_from=40, **kwargs)
+    assert ledger.latest(Event.DATASET, with_val)["payload"]["val_from"] == 30
+    assert ledger.latest(Event.DATASET, plain)["payload"]["val_from"] is None
+    listed = ledger.sql("SELECT id, val_from FROM event_dataset")
+    assert {r["id"]: r["val_from"] for r in listed}[with_val] == 30
     refused = {
-        "confirm_from 40 is row 40 and the sealed tail is row 40": (40, 40),
-        "confirm_from 0 is row 0 and the end is row": (0, None),
+        "val_from 40 is row 40 and the test range is row 40": (40, 40),
+        "val_from 0 is row 0 and the end is row": (0, None),
     }
-    for message, (confirm, sealed) in refused.items():
+    for message, (val, test) in refused.items():
         with pytest.raises(Refused, match=message):
-            record(ledger, rows, confirm_from=confirm, sealed_from=sealed, **kwargs)
-    with pytest.raises(
-        Refused, match="no row to judge before the confirmation range at row 30"
-    ):
-        record(ledger, rows, auxiliary_rows=30, confirm_from=30, **kwargs)
+            record(ledger, rows, val_from=val, test_from=test, **kwargs)
+    with pytest.raises(Refused, match="no row to judge before the val range at row 30"):
+        record(ledger, rows, external_rows=30, val_from=30, **kwargs)
 
 
-def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
-    dataset, start, tail, n = _confirmed(ledger)
+def test_a_val_range_is_scored_once_by_a_val_evaluation(ledger):
+    dataset, start, tail, n = _with_val(ledger)
     held = RowsSplit(((0, start),), (start, tail))
     plain = synthetic.evaluation(dataset, split=held)
     with pytest.raises(
         Refused,
-        match=rf"not confirming and fold rows validates rows {start} to {tail}, "
-        rf"past row {start} where the dataset's confirmation range starts",
+        match=rf"not a val evaluation and fold rows validates rows {start} to {tail}, "
+        rf"past row {start} where the dataset's val range starts",
     ):
         _run(ledger, plain, synthetic.ridge(1))
-    confirm = dataclasses.replace(plain, confirm=True)
-    assert confirm.id != plain.id
+    val = dataclasses.replace(plain, val=True)
+    assert val.id != plain.id
     ridge = synthetic.ridge(1)
     before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
     for dry in (True, False):
         with pytest.raises(
             Refused,
-            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no run "
-            "has declared; .* score them under the validation evaluation first",
+            match=rf"val evaluation {val.id} lists ridge_1m, which no run "
+            "has declared; .* score them under the cross-validation evaluation first",
         ):
-            _run(ledger, confirm, ridge, dry=dry)
+            _run(ledger, val, ridge, dry=dry)
     with pytest.raises(Refused, match="a note is about ids the log holds"):
-        ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
+        ml_lab.note(ledger, "check ridge_1m on val", tag="plan", about=[ridge.id])
     assert _run(ledger, before, ridge).scores_recorded == 1
     ml_lab.note(ledger, "ridge_1m is the reference", tag="decision", about=[ridge.id])
     for dry in (True, False):
         with pytest.raises(
             Refused,
-            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no plan "
+            match=rf"val evaluation {val.id} lists ridge_1m, which no plan "
             rf"names; .* --tag plan --about {ridge.id}",
         ):
-            _run(ledger, confirm, ridge, dry=dry)
-    ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
-    assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
-    assert _run(ledger, confirm, synthetic.ridge(1)).scores_reused == 1
+            _run(ledger, val, ridge, dry=dry)
+    ml_lab.note(ledger, "check ridge_1m on val", tag="plan", about=[ridge.id])
+    assert _run(ledger, val, synthetic.ridge(1)).scores_recorded == 1
+    assert _run(ledger, val, synthetic.ridge(1)).scores_reused == 1
     (declared,) = ledger.sql(
-        "SELECT confirm, sealed FROM event_evaluation WHERE id = ?", (confirm.id,)
+        "SELECT val, test FROM event_evaluation WHERE id = ?", (val.id,)
     )
-    assert (declared["confirm"], declared["sealed"]) == (1, 0)
-    scorer = dataclasses.replace(confirm.scorer, directions={"pnl": "min"})
-    again = dataclasses.replace(confirm, scorer=scorer)
+    assert (declared["val"], declared["test"]) == (1, 0)
+    scorer = dataclasses.replace(val.scorer, directions={"pnl": "min"})
+    again = dataclasses.replace(val, scorer=scorer)
     error = _run(ledger, again, synthetic.ridge(1)).failed["ridge_1m"]
     assert re.search(
-        rf"confirming evaluation {confirm.id} already scored pipeline ridge_1m as "
-        r"score \w+; a confirming evaluation scores each pipeline once",
+        rf"val evaluation {val.id} already scored pipeline ridge_1m as "
+        r"score \w+; a val evaluation scores each pipeline once",
         error,
     )
     test = synthetic.evaluation(dataset, split=RowsSplit(((0, tail),), (tail, n)))
-    report = _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
+    report = _run(ledger, dataclasses.replace(test, test=True), synthetic.ridge(1))
     assert report.scores_recorded == 1
     ml_lab.note(ledger, "a second look", tag="retract", about=[ridge.id])
-    retried = _run(ledger, confirm, synthetic.ridge(1))
+    retried = _run(ledger, val, synthetic.ridge(1))
     assert not retried.scores_recorded
-    assert (
-        "a confirming evaluation scores each pipeline once"
-        in (retried.failed["ridge_1m"])
-    )
+    assert "a val evaluation scores each pipeline once" in (retried.failed["ridge_1m"])
 
 
-def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger):
-    dataset, start, tail, n = _confirmed(ledger)
+def test_a_val_evaluation_validates_its_range_and_trains_before_it(ledger):
+    dataset, start, tail, n = _with_val(ledger)
     refused = {
-        rf"confirming and fold rows validates rows 100 to {tail}, before row {start}": (
+        rf"is a val .* fold rows validates rows 100 to {tail}, before row {start}": (
             RowsSplit(((0, 100),), (100, tail))
         ),
-        rf"confirming and fold rows validates rows {start} to {n}, past row {tail} "
-        rf"where the dataset's sealed tail starts; .* Holdout\(train_size={start}, "
+        rf"is a val .* fold rows validates rows {start} to {n}, past row {tail} "
+        rf"where the dataset's test range starts; .* Holdout\(train_size={start}, "
         rf"test_size={tail - start}\)": RowsSplit(((0, start),), (start, n)),
         rf"fold rows trains on rows 0 to {start + 20}, past row {start} where the "
-        "dataset's confirmation range starts": (
+        "dataset's val range starts": (
             RowsSplit(((0, start + 20),), (start + 20, tail))
         ),
     }
     for message, split in refused.items():
-        confirm = synthetic.evaluation(dataset, split=split)
+        val = synthetic.evaluation(dataset, split=split)
         with pytest.raises(Refused, match=message):
-            _run(ledger, dataclasses.replace(confirm, confirm=True), synthetic.ridge(1))
+            _run(ledger, dataclasses.replace(val, val=True), synthetic.ridge(1))
     inside = RowsSplit(((0, 100), (start, tail)), (100, start))
     with pytest.raises(
         Refused, match=rf"fold rows trains on rows {start} to {tail}, past row {start}"
     ):
         _run(ledger, synthetic.evaluation(dataset, split=inside), synthetic.ridge(1))
     both = synthetic.evaluation(dataset, split=RowsSplit(((0, start),), (start, tail)))
-    with pytest.raises(Refused, match="is both sealed and confirming"):
-        both = dataclasses.replace(both, confirm=True, sealed=True)
+    with pytest.raises(Refused, match="is both a test and a val evaluation"):
+        both = dataclasses.replace(both, val=True, test=True)
         _run(ledger, both, synthetic.ridge(1))
-    unconfirmed = synthetic.evaluation(synthetic.dataset(ledger))
+    without_val = synthetic.evaluation(synthetic.dataset(ledger))
     with pytest.raises(
-        Refused, match="is confirming and dataset .* has no confirmation range"
+        Refused, match="is a val evaluation and dataset .* has no val range"
     ):
-        _run(ledger, dataclasses.replace(unconfirmed, confirm=True), synthetic.ridge(1))
+        _run(ledger, dataclasses.replace(without_val, val=True), synthetic.ridge(1))
 
 
-def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
+def test_lab_run_refuses_an_unplanned_val_score_and_counts_the_planned(
     ledger, scratch, capsys
 ):
-    dataset, start, tail, n = _confirmed(ledger)
-    module = scratch / "confirm.py"
+    dataset, start, tail, n = _with_val(ledger)
+    module = scratch / "val.py"
     module.write_text(
         "import dataclasses\n"
         "from ml_lab import splits\n"
@@ -2566,39 +2565,39 @@ def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
         "def evaluations(d):\n"
         f"    held = splits.Holdout(train_size={start}, test_size={tail - start})\n"
         "    return [dataclasses.replace(synthetic.evaluation(d, split=held), "
-        "confirm=True, name='confirm')]\n"
+        "val=True, name='val')]\n"
     )
     args = ["--root", str(ledger.root), "run", str(module)]
     assert cli.main(args) == 1
     assert "lists ridge_1m, which no run has declared" in capsys.readouterr().err
     before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
     _run(ledger, before, synthetic.ridge(1))
-    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
+    ml_lab.note(ledger, "val", tag="plan", about=[synthetic.ridge(1).id])
     assert cli.main(args) == 0
     out = capsys.readouterr().out
-    assert "  confirmation range: 1 pipeline scored on it so far" in out
+    assert "  val range: 1 pipeline scored on it so far" in out
     assert re.search(
         r"^  pnl ridge_1m: \S+ over 1 fold, fit \S+ s; score \w+$", out, re.M
     )
 
 
-def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
-    dataset, start, tail, n = _confirmed(ledger, sealed=False)
+def test_a_val_range_without_a_test_range_runs_to_the_end(ledger):
+    dataset, start, tail, n = _with_val(ledger, test=False)
     assert tail == n
     split = splits.Holdout(train_size=start)
-    with pytest.raises(Refused, match="not confirming and fold holdout validates"):
+    with pytest.raises(
+        Refused, match="not a val evaluation and fold holdout validates"
+    ):
         _run(ledger, synthetic.evaluation(dataset, split=split), synthetic.ridge(1))
-    confirm = dataclasses.replace(
-        synthetic.evaluation(dataset, split=split), confirm=True
-    )
+    val = dataclasses.replace(synthetic.evaluation(dataset, split=split), val=True)
     before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
     _run(ledger, before, synthetic.ridge(1))
-    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
-    assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
+    ml_lab.note(ledger, "val", tag="plan", about=[synthetic.ridge(1).id])
+    assert _run(ledger, val, synthetic.ridge(1)).scores_recorded == 1
 
 
 def test_a_holdout_scores_a_test_size_after_its_cut(ledger):
-    dataset, start, tail, n = _confirmed(ledger)
+    dataset, start, tail, n = _with_val(ledger)
     rows = load(ledger, dataset)
     (fold,) = splits.Holdout(train_size=start, test_size=tail - start).folds(rows)
     assert (fold.train, fold.test) == (((0, start),), (start, tail))
@@ -2614,30 +2613,32 @@ def test_a_holdout_scores_a_test_size_after_its_cut(ledger):
     assert same.id == explicit.id
 
 
-def test_a_sealed_rerun_after_a_code_edit_is_refused_before_it_fits(ledger, tmp_path):
+def test_a_test_evaluation_rerun_after_a_code_edit_is_refused_before_it_fits(
+    ledger, tmp_path
+):
     code = tmp_path / "functions_s.py"
     code.write_text(
         (REPO / "tests" / "synthetic.py").read_text().replace("SYN", "SYNS")
     )
     module = cli._load(str(code))
-    dataset, tail, n = _sealed(ledger, module.generate)
+    dataset, tail, n = _with_test(ledger, module.generate)
     split = splits.Holdout(train_size=tail / n)
-    test = dataclasses.replace(module.evaluation(dataset, split=split), sealed=True)
+    test = dataclasses.replace(module.evaluation(dataset, split=split), test=True)
     runs.run(ledger, [module.ridge(1)], test, code_root=tmp_path)
     before = _types(ledger)
     code.write_text(code.read_text().replace("0.01 * np.sum", "0.02 * np.sum"))
     module = cli._load(str(code))
     report = runs.run(ledger, [module.ridge(1)], test, code_root=tmp_path)
-    assert "a sealed evaluation scores each pipeline once" in report.failed["ridge_1m"]
+    assert "a test evaluation scores each pipeline once" in report.failed["ridge_1m"]
     after = _types(ledger)
     assert after.pop(Event.FAILED) == 1 and after.pop(Event.RUN) == 2
     assert after == {k: v for k, v in before.items() if k != Event.RUN}
 
 
-def test_two_runs_racing_on_a_sealed_evaluation_score_a_pipeline_once(
+def test_two_runs_racing_on_a_test_evaluation_score_a_pipeline_once(
     ledger, scratch, tmp_path
 ):
-    dataset, tail, n = _sealed(ledger)
+    dataset, tail, n = _with_test(ledger)
     gate = tmp_path / "gate"
     gate.mkdir()
     race = scratch / "race.py"
@@ -2659,7 +2660,7 @@ def test_two_runs_racing_on_a_sealed_evaluation_score_a_pipeline_once(
         "def evaluations(d):\n"
         f"    split = Holdout(train_size={tail / n!r})\n"
         "    return [Evaluation(d, split, scorer, synthetic.SimConfig(0.001), "
-        "sealed=True, name='test')]\n"
+        "test=True, name='test')]\n"
     )
     paths = [str(REPO / "src"), str(REPO), os.environ.get("PYTHONPATH", "")]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths), "RACE_GATE": str(gate)}
@@ -2677,7 +2678,7 @@ def test_two_runs_racing_on_a_sealed_evaluation_score_a_pipeline_once(
     assert sorted(r.returncode for r in racers) == [0, 1], outs
     assert _count(ledger, "event_score") == 1
     (failure,) = ledger.sql("SELECT error FROM event_failure")
-    assert "a sealed evaluation scores each pipeline once" in failure["error"]
+    assert "a test evaluation scores each pipeline once" in failure["error"]
 
 
 def test_a_fit_carries_code_identity_and_its_model_reloads_without_pickle(
@@ -3852,7 +3853,7 @@ def test_a_ledger_from_before_a_view_change_reads_back_under_the_new_views(
     ledger._db.executescript(
         "DROP VIEW event_run; CREATE VIEW event_run AS SELECT "
         "json_extract(payload,'$.git.commit') AS \"commit\" FROM event "
-        "WHERE type='run_started'; PRAGMA user_version=17;"
+        "WHERE type='run_started'; PRAGMA user_version=18;"
     )
     commit = ledger.events(Event.RUN)[0]["payload"]["git"]["commit"]
     reopened = Ledger(ledger.root)
@@ -3863,8 +3864,8 @@ def test_a_ledger_from_before_a_view_change_reads_back_under_the_new_views(
 
 
 def test_a_ledger_at_an_older_event_schema_is_refused(ledger):
-    ledger._db.execute("PRAGMA user_version=16")
-    with pytest.raises(Refused, match="ledger schema 16, this build is 17; the log"):
+    ledger._db.execute("PRAGMA user_version=17")
+    with pytest.raises(Refused, match="ledger schema 17, this build is 18; the log"):
         Ledger(ledger.root)
 
 
@@ -4385,13 +4386,13 @@ def test_the_read_contract_names_its_versions_and_carries_the_concept_columns(
     }
     one = synthetic.ridge(1)
     _run(ledger, evaluation, one)
-    (recorded,) = ledger.sql("SELECT targets, params, sealed_from FROM event_dataset")
+    (recorded,) = ledger.sql("SELECT targets, params, test_from FROM event_dataset")
     assert synthetic.TARGET in json.loads(recorded["targets"])
     assert json.loads(recorded["params"]) == {"seed": 7} or recorded["params"]
-    assert recorded["sealed_from"] is None
-    (declared,) = ledger.sql("SELECT split, sealed FROM event_evaluation")
+    assert recorded["test_from"] is None
+    (declared,) = ledger.sql("SELECT split, test FROM event_evaluation")
     assert json.loads(declared["split"])["__type__"].endswith("CalendarWalkForward")
-    assert declared["sealed"] == 0
+    assert declared["test"] == 0
     (latest,) = ledger.sql("SELECT at, score FROM score_latest")
     assert latest["at"] > 0
     ml_lab.note(ledger, "baseline", about=[one.id, latest["score"]], tag="tag")

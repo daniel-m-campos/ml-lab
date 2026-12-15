@@ -506,22 +506,21 @@ class Evaluation:
     any frozen dataclass with ``folds(dataset) -> list[Fold]`` works. ``name`` is a
     label. A sweep is a list of ``dataclasses.replace(base,
     scorer_params=SimParams(t), name=f"cost{t}")``; the scorer's params class must
-    live in a module the scorer imports. Only a ``sealed``
-    evaluation validates on the dataset's sealed tail (``record(sealed_from=...)``),
-    it validates nothing before the tail, and it scores each pipeline once. Only a
-    ``confirm`` evaluation validates on the dataset's confirmation range
-    (``record(confirm_from=...)``), it validates nothing else, trains before the
-    range and scores each pipeline once: the rows a result chosen on the earlier
-    rows is confirmed on, before the tail is read.
+    live in a module the scorer imports. Only a ``test`` evaluation validates on
+    the dataset's test range (``record(test_from=...)``), it validates nothing
+    before that range, and it scores each pipeline once. Only a ``val`` evaluation
+    validates on the dataset's val range (``record(val_from=...)``), it validates
+    nothing else, trains before the range and scores each pipeline once: the rows a
+    result chosen on the earlier rows is checked on, before the test range is read.
     """
 
     dataset_id: str
     split: Any
     scorer: Scorer
     scorer_params: Any = None
-    sealed: bool = False
+    test: bool = False
     name: str = dataclasses.field(default="", metadata={"label": True})
-    confirm: bool = False
+    val: bool = False
 
     @property
     def id(self) -> str:
@@ -529,8 +528,8 @@ class Evaluation:
 
     @property
     def once(self) -> bool:
-        """Whether each pipeline id is scored once: a sealed or confirming one."""
-        return self.sealed or self.confirm
+        """Whether each pipeline id is scored once: a test or a val evaluation."""
+        return self.test or self.val
 
 
 def _one_column(values: Any, member: int) -> np.ndarray:
