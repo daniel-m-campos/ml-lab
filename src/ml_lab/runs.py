@@ -43,10 +43,10 @@ from ml_lab.declarations import (
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.guards import (
     finite_metrics,
-    refuse_auxiliary,
+    refuse_external,
+    refuse_held_out,
     refuse_lazy_imports,
     refuse_overlap,
-    refuse_sealed,
     refuse_unrevealed,
     series_array,
 )
@@ -102,15 +102,14 @@ def run(
     its train segments,
     whose folds train on labels not revealed when their test range starts (the message
     names the purge that clears them); a split whose folds moved under an unchanged
-    declaration; a fold validating inside the dataset's auxiliary rows; a sealed
-    evaluation on a dataset without a sealed tail, an evaluation that is not sealed
-    validating on one, a sealed evaluation validating before it, and a fold training
-    on a tail row no earlier fold of a sealed evaluation tested; the same for a
-    confirming evaluation and the dataset's confirmation range, which an evaluation
-    that is neither sealed nor confirming does not validate or train on, and an
-    evaluation declared both; a confirming evaluation listing a pipeline that no
-    note tagged ``plan`` is about, so what is confirmed was named before the range
-    was read.
+    declaration; a fold validating inside the dataset's external rows; a test
+    evaluation on a dataset without a test range, an evaluation that is not a test
+    evaluation validating on one, a test evaluation validating before it, and a
+    fold training on a test row no earlier fold of a test evaluation scored; the
+    same for a val evaluation and the dataset's val range, which an evaluation that
+    is neither does not validate or train on, and an evaluation declared both; a
+    val evaluation listing a pipeline that no note tagged ``plan`` is about, so
+    what is scored on the val range was named before the range was read.
 
     Recorded as ``pipeline_failed``, after which the others continue and a rerun resumes
     from what was written: an error a function raises, noted with the fold's label; an
@@ -120,7 +119,7 @@ def run(
     prediction or a metric that is not finite; a series that is a scalar or empty, or
     whose column count ``Scorer.columns`` disagrees with; an import inside a function
     body; a module edited during the run; a second score of one pipeline id under a
-    sealed or confirming evaluation, found by computing its ids before any fit or
+    test or val evaluation, found by computing its ids before any fit or
     prediction, and held at the write against a concurrent run.
     """
     if not pipelines:
@@ -181,11 +180,11 @@ def run(
     schedule = evaluation.split.folds(dataset)
     refuse_overlap(schedule)
     refuse_unrevealed(dataset, targets, schedule)
-    refuse_auxiliary(evaluation, schedule, dataset.auxiliary_rows)
-    refuse_sealed(
-        evaluation, schedule, recorded["sealed_from"], recorded.get("confirm_from")
+    refuse_external(evaluation, schedule, dataset.external_rows)
+    refuse_held_out(
+        evaluation, schedule, recorded["test_from"], recorded.get("val_from")
     )
-    if evaluation.confirm:
+    if evaluation.val:
         _refuse_unplanned(ledger, evaluation, pipelines)
     declare_evaluation(ledger, evaluation, schedule, dry)
     report = RunReport()
@@ -361,8 +360,8 @@ def _score(
                 "directions": evaluation.scorer.directions,
                 "series": stored,
                 "scorer_shas": scorer_shas,
-                "sealed": evaluation.sealed,
-                "confirm": evaluation.confirm,
+                "test": evaluation.test,
+                "val": evaluation.val,
             },
             id=score_id,
         )
@@ -378,7 +377,7 @@ def _score(
 def _refuse_unplanned(
     ledger: Ledger, evaluation: Evaluation, pipelines: list[Pipeline]
 ):
-    """A confirming evaluation scores what a plan named before the run: each listed
+    """A val evaluation scores what a plan named before the run: each listed
     pipeline id is one a note tagged ``plan`` is about. A note names only ids the
     log holds, so a planned pipeline was declared by an earlier run, and the log's
     order says the plan came first.
@@ -391,19 +390,19 @@ def _refuse_unplanned(
     new = [p for p in unplanned if ledger.latest(Event.PIPELINE, p.id) is None]
     if new:
         raise Refused(
-            f"confirming evaluation {evaluation.name or evaluation.id} lists "
+            f"val evaluation {evaluation.name or evaluation.id} lists "
             f"{', '.join(p.name or p.id for p in new)}, which no run has declared; "
-            "the confirmation range confirms what was chosen on the rows before "
-            "it, so score them under the validation evaluation first, then name "
-            "them in a note tagged plan"
+            "the val range checks what was chosen on the train rows, so score "
+            "them under the cross-validation evaluation first, then name them in a "
+            "note tagged plan"
         )
     if unplanned:
         names = ", ".join(p.name or p.id for p in unplanned)
         ids = " ".join(p.id for p in unplanned)
         raise Refused(
-            f"confirming evaluation {evaluation.name or evaluation.id} lists "
-            f"{names}, which no plan names; the confirmation range is read once "
-            "per pipeline, so record what is confirmed against what before it "
+            f"val evaluation {evaluation.name or evaluation.id} lists "
+            f"{names}, which no plan names; the val range is read once "
+            "per pipeline, so record what is checked against what before it "
             f'runs: lab note "<the reference, the candidate and the bar>" --tag '
             f"plan --about {ids}"
         )
@@ -419,7 +418,7 @@ def _held_score(ledger: Ledger, evaluation: Evaluation, pipeline: Pipeline) -> s
 
 def _refuse_rescoring(ledger: Ledger, evaluation: Evaluation, pipeline: Pipeline):
     held = _held_score(ledger, evaluation, pipeline)
-    kind = "confirming" if evaluation.confirm else "sealed"
+    kind = "val" if evaluation.val else "test"
     if held:
         raise Refused(
             f"{kind} evaluation {evaluation.name or evaluation.id} already scored "

@@ -31,7 +31,7 @@ from typing import Any, Final
 from ml_lab import identity
 from ml_lab.identity import Refused
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 VIEWS_VERSION = 1
 """The read contract's version: moves when a documented view column is renamed or
 removed, never when one is added; ``SELECT * FROM ml_lab`` reports both."""
@@ -62,12 +62,12 @@ CREATE TABLE IF NOT EXISTS event (
   payload TEXT NOT NULL CHECK (json_valid(payload)));
 CREATE INDEX IF NOT EXISTS event_stream ON event(stream, type, seq);
 CREATE INDEX IF NOT EXISTS event_key ON event(type, key, seq);
-CREATE UNIQUE INDEX IF NOT EXISTS event_sealed_score
+CREATE UNIQUE INDEX IF NOT EXISTS event_test_score
   ON event(stream, json_extract(payload,'$.pipeline'))
-  WHERE type='score_recorded' AND json_extract(payload,'$.sealed');
-CREATE UNIQUE INDEX IF NOT EXISTS event_confirm_score
+  WHERE type='score_recorded' AND json_extract(payload,'$.test');
+CREATE UNIQUE INDEX IF NOT EXISTS event_val_score
   ON event(stream, json_extract(payload,'$.pipeline'))
-  WHERE type='score_recorded' AND json_extract(payload,'$.confirm');
+  WHERE type='score_recorded' AND json_extract(payload,'$.val');
 """
 
 VIEWS = """
@@ -78,9 +78,9 @@ CREATE VIEW event_dataset AS SELECT seq, id, at, actor,
   json_extract(payload,'$.recipe') AS recipe,
   json_extract(payload,'$.recipe.targets') AS targets,
   json_extract(payload,'$.recipe.params') AS params,
-  json_extract(payload,'$.sealed_from') AS sealed_from,
-  COALESCE(json_extract(payload,'$.auxiliary_rows'), 0) AS auxiliary_rows,
-  json_extract(payload,'$.confirm_from') AS confirm_from,
+  json_extract(payload,'$.test_from') AS test_from,
+  COALESCE(json_extract(payload,'$.external_rows'), 0) AS external_rows,
+  json_extract(payload,'$.val_from') AS val_from,
   json_extract(payload,'$.rows') AS rows, json_extract(payload,'$.blob.sha') AS blob,
   json_extract(payload,'$.blob.format') AS format
 FROM event WHERE type='dataset_recorded';
@@ -106,8 +106,8 @@ CREATE VIEW event_evaluation AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.metrics') AS directions,
   json_extract(payload,'$.declaration.scorer_params') AS scorer_params,
   json_extract(payload,'$.declaration.split') AS split,
-  COALESCE(json_extract(payload,'$.declaration.sealed'), 0) AS sealed,
-  COALESCE(json_extract(payload,'$.declaration.confirm'), 0) AS confirm,
+  COALESCE(json_extract(payload,'$.declaration.test'), 0) AS test,
+  COALESCE(json_extract(payload,'$.declaration.val'), 0) AS val,
   json_extract(payload,'$.declaration') AS declaration,
   json_extract(payload,'$.folds') AS folds
 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY seq DESC) AS rn
