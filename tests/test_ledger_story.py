@@ -1076,6 +1076,20 @@ def test_a_fit_reads_the_auxiliary_head_on_its_view(ledger):
     assert len(facts) == 3 and all(r["head"] == 200 for r in facts)
 
 
+def test_a_fit_with_features_reads_the_auxiliary_head_on_its_view(ledger):
+    dataset, n = _headed(ledger)
+    split = splits.BlockedKFold(n_splits=3)
+    headed = dataclasses.replace(synthetic.ridge(0), fit=synthetic.headed_fit)
+    featured = synthetic.featured(headed, synthetic.doubled_f0, "headed_x2")
+    assert not _run(ledger, synthetic.evaluation(dataset, split=split), featured).failed
+    facts = ledger.sql(
+        "SELECT json_extract(facts, '$.auxiliary_rows') AS head FROM event_fit "
+        "WHERE pipeline = ?",
+        (featured.id,),
+    )
+    assert len(facts) == 3 and all(r["head"] == 200 for r in facts)
+
+
 def test_a_clockless_dataset_fits_on_segments_and_refuses_walk_forward(ledger):
     bare = Dataset(
         {
