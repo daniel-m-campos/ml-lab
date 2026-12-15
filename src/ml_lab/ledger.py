@@ -65,6 +65,9 @@ CREATE INDEX IF NOT EXISTS event_key ON event(type, key, seq);
 CREATE UNIQUE INDEX IF NOT EXISTS event_sealed_score
   ON event(stream, json_extract(payload,'$.pipeline'))
   WHERE type='score_recorded' AND json_extract(payload,'$.sealed');
+CREATE UNIQUE INDEX IF NOT EXISTS event_confirm_score
+  ON event(stream, json_extract(payload,'$.pipeline'))
+  WHERE type='score_recorded' AND json_extract(payload,'$.confirm');
 """
 
 VIEWS = """
@@ -77,6 +80,7 @@ CREATE VIEW event_dataset AS SELECT seq, id, at, actor,
   json_extract(payload,'$.recipe.params') AS params,
   json_extract(payload,'$.sealed_from') AS sealed_from,
   COALESCE(json_extract(payload,'$.auxiliary_rows'), 0) AS auxiliary_rows,
+  json_extract(payload,'$.confirm_from') AS confirm_from,
   json_extract(payload,'$.rows') AS rows, json_extract(payload,'$.blob.sha') AS blob,
   json_extract(payload,'$.blob.format') AS format
 FROM event WHERE type='dataset_recorded';
@@ -94,6 +98,7 @@ CREATE VIEW event_evaluation AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.declaration.scorer_params') AS scorer_params,
   json_extract(payload,'$.declaration.split') AS split,
   COALESCE(json_extract(payload,'$.declaration.sealed'), 0) AS sealed,
+  COALESCE(json_extract(payload,'$.declaration.confirm'), 0) AS confirm,
   json_extract(payload,'$.declaration') AS declaration,
   json_extract(payload,'$.folds') AS folds
 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY seq DESC) AS rn

@@ -105,7 +105,10 @@ def run(
     declaration; a fold validating inside the dataset's auxiliary rows; a sealed
     evaluation on a dataset without a sealed tail, an evaluation that is not sealed
     validating on one, a sealed evaluation validating before it, and a fold training
-    on a tail row no earlier fold of a sealed evaluation tested.
+    on a tail row no earlier fold of a sealed evaluation tested; the same for a
+    confirming evaluation and the dataset's confirmation range, which an evaluation
+    that is neither sealed nor confirming does not validate or train on, and an
+    evaluation declared both.
 
     Recorded as ``pipeline_failed``, after which the others continue and a rerun resumes
     from what was written: an error a function raises, noted with the fold's label; an
@@ -115,8 +118,8 @@ def run(
     prediction or a metric that is not finite; a series that is a scalar or empty, or
     whose column count ``Scorer.columns`` disagrees with; an import inside a function
     body; a module edited during the run; a second score of one pipeline id under a
-    sealed evaluation, found by computing its ids before any fit or prediction, and
-    held at the write against a concurrent run.
+    sealed or confirming evaluation, found by computing its ids before any fit or
+    prediction, and held at the write against a concurrent run.
     """
     if not pipelines:
         raise Refused("no pipelines declared")
@@ -177,7 +180,9 @@ def run(
     refuse_overlap(schedule)
     refuse_unrevealed(dataset, targets, schedule)
     refuse_auxiliary(evaluation, schedule, dataset.auxiliary_rows)
-    refuse_sealed(evaluation, schedule, recorded["sealed_from"])
+    refuse_sealed(
+        evaluation, schedule, recorded["sealed_from"], recorded.get("confirm_from")
+    )
     declare_evaluation(ledger, evaluation, schedule, dry)
     report = RunReport()
 
@@ -224,7 +229,7 @@ def run(
                 declare_pipeline(ledger, declared)
         try:
             if (
-                evaluation.sealed
+                evaluation.once
                 and not dry
                 and _held_score(ledger, evaluation, pipeline)
             ):
@@ -300,7 +305,7 @@ def _score(
     if ledger.latest(Event.SCORE, score_id) is not None:
         report.scores_reused += 1
         return
-    if evaluation.sealed:
+    if evaluation.once:
         _refuse_rescoring(ledger, evaluation, pipeline)
     if context.dry:
         report.scores_recorded += 1
@@ -353,6 +358,7 @@ def _score(
                 "series": stored,
                 "scorer_shas": scorer_shas,
                 "sealed": evaluation.sealed,
+                "confirm": evaluation.confirm,
             },
             id=score_id,
         )
@@ -375,9 +381,10 @@ def _held_score(ledger: Ledger, evaluation: Evaluation, pipeline: Pipeline) -> s
 
 def _refuse_rescoring(ledger: Ledger, evaluation: Evaluation, pipeline: Pipeline):
     held = _held_score(ledger, evaluation, pipeline)
+    kind = "confirming" if evaluation.confirm else "sealed"
     if held:
         raise Refused(
-            f"sealed evaluation {evaluation.name or evaluation.id} already scored "
+            f"{kind} evaluation {evaluation.name or evaluation.id} already scored "
             f"pipeline {pipeline.name or pipeline.id} as score {held}; a "
-            "sealed evaluation scores each pipeline once"
+            f"{kind} evaluation scores each pipeline once"
         )

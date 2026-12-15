@@ -1,6 +1,6 @@
 # bonsai in-house MLOps baseline
 
-Inventory of what the bonsai repository (`/Users/danielmcampos/work/mpcs/bonsai`, C++23/CUDA GBT library with a Python package `bonsai-gbt`) already runs as an in-house MLOps system, read at main `a793136a` on 2026-10-02. Six areas, each ending with general / bonsai-specific / missing. File paths are repo-relative unless absolute.
+Inventory of what the bonsai repository (https://github.com/daniel-m-campos/bonsai, C++23/CUDA GBT library with a Python package `bonsai-gbt`) already runs as an in-house MLOps system, read at main `a793136a` on 2026-10-02. Six areas, each ending with general / bonsai-specific / missing. File paths are repo-relative unless absolute.
 
 ## 1. Benchmark harness: `python/bonsai/bench/`
 
