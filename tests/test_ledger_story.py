@@ -2364,6 +2364,139 @@ def test_a_sealed_evaluation_validates_the_tail_and_trains_before_it(ledger):
     assert report.scores_recorded == 1
 
 
+def _confirmed(ledger: Ledger, sealed: bool = True) -> tuple[str, int, int, int]:
+    rows = synthetic.generate(
+        start="2025-01-01", months=4, rows_per_day=4, seed=7, drift_at="2025-03-01"
+    )
+    dataset = record(
+        ledger,
+        rows,
+        source="confirmed",
+        params={},
+        targets=(synthetic.TARGET,),
+        confirm_from="2025-03-01",
+        sealed_from="2025-04-01" if sealed else None,
+    )
+    tail = rows.index_of("2025-04-01") if sealed else rows.rows
+    return dataset, rows.index_of("2025-03-01"), tail, rows.rows
+
+
+def test_a_confirmation_range_is_recorded_before_the_tail_and_enters_the_id(ledger):
+    rows = _dataset()
+    kwargs = {"source": "rows", "params": {}, "targets": ("y",)}
+    plain = record(ledger, rows, **kwargs)
+    confirmed = record(ledger, rows, confirm_from=30, sealed_from=40, **kwargs)
+    assert confirmed != plain != record(ledger, rows, sealed_from=40, **kwargs)
+    assert ledger.latest(Event.DATASET, confirmed)["payload"]["confirm_from"] == 30
+    assert ledger.latest(Event.DATASET, plain)["payload"]["confirm_from"] is None
+    listed = ledger.sql("SELECT id, confirm_from FROM event_dataset")
+    assert {r["id"]: r["confirm_from"] for r in listed}[confirmed] == 30
+    refused = {
+        "confirm_from 40 is row 40 and the sealed tail is row 40": (40, 40),
+        "confirm_from 0 is row 0 and the end is row": (0, None),
+    }
+    for message, (confirm, sealed) in refused.items():
+        with pytest.raises(Refused, match=message):
+            record(ledger, rows, confirm_from=confirm, sealed_from=sealed, **kwargs)
+    with pytest.raises(
+        Refused, match="no row to judge before the confirmation range at row 30"
+    ):
+        record(ledger, rows, auxiliary_rows=30, confirm_from=30, **kwargs)
+
+
+def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
+    dataset, start, tail, n = _confirmed(ledger)
+    held = RowsSplit(((0, start),), (start, tail))
+    plain = synthetic.evaluation(dataset, split=held)
+    with pytest.raises(
+        Refused,
+        match=rf"not confirming and fold rows validates rows {start} to {tail}, "
+        rf"past row {start} where the dataset's confirmation range starts",
+    ):
+        _run(ledger, plain, synthetic.ridge(1))
+    confirm = dataclasses.replace(plain, confirm=True)
+    assert confirm.id != plain.id
+    assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
+    assert _run(ledger, confirm, synthetic.ridge(1)).scores_reused == 1
+    (declared,) = ledger.sql(
+        "SELECT confirm, sealed FROM event_evaluation WHERE id = ?", (confirm.id,)
+    )
+    assert (declared["confirm"], declared["sealed"]) == (1, 0)
+    scorer = dataclasses.replace(confirm.scorer, directions={"pnl": "min"})
+    again = dataclasses.replace(confirm, scorer=scorer)
+    error = _run(ledger, again, synthetic.ridge(1)).failed["ridge_1m"]
+    assert re.search(
+        rf"confirming evaluation {confirm.id} already scored pipeline ridge_1m as "
+        r"score \w+; a confirming evaluation scores each pipeline once",
+        error,
+    )
+    test = synthetic.evaluation(dataset, split=RowsSplit(((0, tail),), (tail, n)))
+    report = _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
+    assert report.scores_recorded == 1
+
+
+def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger):
+    dataset, start, tail, n = _confirmed(ledger)
+    refused = {
+        rf"confirming and fold rows validates rows 100 to {tail}, before row {start}": (
+            RowsSplit(((0, 100),), (100, tail))
+        ),
+        rf"confirming and fold rows validates rows {start} to {n}, past row {tail} "
+        "where the dataset's sealed tail starts": RowsSplit(((0, start),), (start, n)),
+        rf"fold rows trains on rows 0 to {start + 20}, past row {start} where the "
+        "dataset's confirmation range starts": (
+            RowsSplit(((0, start + 20),), (start + 20, tail))
+        ),
+    }
+    for message, split in refused.items():
+        confirm = synthetic.evaluation(dataset, split=split)
+        with pytest.raises(Refused, match=message):
+            _run(ledger, dataclasses.replace(confirm, confirm=True), synthetic.ridge(1))
+    inside = RowsSplit(((0, 100), (start, tail)), (100, start))
+    with pytest.raises(
+        Refused, match=rf"fold rows trains on rows {start} to {tail}, past row {start}"
+    ):
+        _run(ledger, synthetic.evaluation(dataset, split=inside), synthetic.ridge(1))
+    both = synthetic.evaluation(dataset, split=RowsSplit(((0, start),), (start, tail)))
+    with pytest.raises(Refused, match="is both sealed and confirming"):
+        both = dataclasses.replace(both, confirm=True, sealed=True)
+        _run(ledger, both, synthetic.ridge(1))
+    unconfirmed = synthetic.evaluation(synthetic.dataset(ledger))
+    with pytest.raises(
+        Refused, match="is confirming and dataset .* has no confirmation range"
+    ):
+        _run(ledger, dataclasses.replace(unconfirmed, confirm=True), synthetic.ridge(1))
+
+
+def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
+    dataset, start, tail, n = _confirmed(ledger, sealed=False)
+    assert tail == n
+    split = splits.Holdout(train_size=start)
+    with pytest.raises(Refused, match="not confirming and fold holdout validates"):
+        _run(ledger, synthetic.evaluation(dataset, split=split), synthetic.ridge(1))
+    confirm = dataclasses.replace(
+        synthetic.evaluation(dataset, split=split), confirm=True
+    )
+    assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
+
+
+def test_a_holdout_scores_a_test_size_after_its_cut(ledger):
+    dataset, start, tail, n = _confirmed(ledger)
+    rows = load(ledger, dataset)
+    (fold,) = splits.Holdout(train_size=start, test_size=tail - start).folds(rows)
+    assert (fold.train, fold.test) == (((0, start),), (start, tail))
+    assert splits.Holdout(train_size=start).folds(rows)[0].test == (start, n)
+    with pytest.raises(Refused, match=rf"test_size={n} ends the scored range at row"):
+        splits.Holdout(train_size=start, test_size=n).folds(rows)
+    with pytest.raises(Refused, match="test_size='half': a fraction, or an int"):
+        splits.Holdout(train_size=start, test_size="half").folds(rows)  # type: ignore[arg-type]
+    same = synthetic.evaluation(dataset, split=splits.Holdout(train_size=start))
+    explicit = dataclasses.replace(
+        same, split=splits.Holdout(train_size=start, test_size=None)
+    )
+    assert same.id == explicit.id
+
+
 def test_a_sealed_rerun_after_a_code_edit_is_refused_before_it_fits(ledger, tmp_path):
     code = tmp_path / "functions_s.py"
     code.write_text(

@@ -417,7 +417,11 @@ class Evaluation:
     scorer_params=SimParams(t), name=f"cost{t}")``; the scorer's params class must
     live in a module the scorer imports. Only a ``sealed``
     evaluation validates on the dataset's sealed tail (``record(sealed_from=...)``),
-    it validates nothing before the tail, and it scores each pipeline once.
+    it validates nothing before the tail, and it scores each pipeline once. Only a
+    ``confirm`` evaluation validates on the dataset's confirmation range
+    (``record(confirm_from=...)``), it validates nothing else, trains before the
+    range and scores each pipeline once: the rows a result chosen on the earlier
+    rows is confirmed on, before the tail is read.
     """
 
     dataset_id: str
@@ -426,10 +430,16 @@ class Evaluation:
     scorer_params: Any = None
     sealed: bool = False
     name: str = dataclasses.field(default="", metadata={"label": True})
+    confirm: bool = False
 
     @property
     def id(self) -> str:
         return identity.content_hash(self)
+
+    @property
+    def once(self) -> bool:
+        """Whether each pipeline id is scored once: a sealed or confirming one."""
+        return self.sealed or self.confirm
 
 
 def _one_column(values: Any, member: int) -> np.ndarray:

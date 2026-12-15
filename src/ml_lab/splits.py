@@ -239,25 +239,34 @@ class BlockedKFold:
 
 @dataclasses.dataclass(frozen=True)
 class Holdout:
-    """One fold: the first ``train_size`` of rows train and the rest is scored.
-    ``train_size`` is a fraction of the rows, or an int, that many rows, so a sealed
-    tail is named by its first row. ``embargo_rows`` cuts the test side: it drops
-    that many rows after the cut from the scored range. With ``group``, a column
-    whose groups are contiguous, the cut moves to the first row of its group.
+    """One fold: the first ``train_size`` of rows train and the rest is scored, or
+    with ``test_size`` the rows from the cut up to that many after it, so a
+    confirmation range that ends at a sealed tail is named by its length.
+    ``train_size`` and ``test_size`` are a fraction of the rows, or an int, that many
+    rows, so a sealed tail is named by its first row. ``embargo_rows`` cuts the test
+    side: it drops that many rows after the cut from the scored range. With
+    ``group``, a column whose groups are contiguous, the cut and the end move to the
+    first row of their group.
     """
 
     train_size: int | float = 0.7
     embargo_rows: int = 0
     group: str | None = None
+    test_size: int | float | None = None
 
     def folds(self, dataset: Dataset) -> list[Fold]:
         _require(embargo_rows=(self.embargo_rows, 0))
         n = dataset.rows
-        cut = _snap(
-            dataset,
-            _train_rows(dataset, self.train_size),
-            _group_starts(dataset, self.group),
-        )
+        starts = _group_starts(dataset, self.group)
+        cut = _snap(dataset, _train_rows(dataset, self.train_size), starts)
+        if self.test_size is not None:
+            end = cut + _train_rows(dataset, self.test_size, "test_size")
+            if end > n:
+                raise Refused(
+                    f"test_size={self.test_size!r} ends the scored range at row "
+                    f"{end} of {n}; make it at most {n - cut} rows"
+                )
+            n = _snap(dataset, end, starts)
         test = (min(cut + self.embargo_rows, n), n)
         return _at_least([Fold("holdout", ((0, cut),), test)], 1)
 
@@ -463,12 +472,14 @@ def purge(
     return cut
 
 
-def _train_rows(dataset: Dataset, train_size: int | float) -> int:
+def _train_rows(
+    dataset: Dataset, train_size: int | float, field: str = "train_size"
+) -> int:
     """The rows ``train_size`` names: a fraction of the dataset's rounded to a row,
     or an int as it is.
     """
     if isinstance(train_size, bool) or not isinstance(train_size, (int, float)):
-        raise Refused(f"train_size={train_size!r}: a fraction, or an int count of rows")
+        raise Refused(f"{field}={train_size!r}: a fraction, or an int count of rows")
     if isinstance(train_size, int):
         return train_size
     return round(dataset.rows * train_size)
