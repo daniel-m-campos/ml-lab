@@ -257,6 +257,10 @@ SELECT DISTINCT so.score, so.evaluation, so.pipeline, f.id AS fit,
   json_extract(f.payload,'$.duration_s') AS duration_s
 FROM stands_on so JOIN event f ON f.type='fit_computed' AND f.id = so.fit;
 
+CREATE VIEW score_host AS SELECT sf.score, COUNT(DISTINCT f.host) AS hosts,
+  MIN(f.host) AS host
+FROM score_fit sf JOIN event f ON f.id = sf.fit GROUP BY sf.score;
+
 CREATE VIEW board AS SELECT source, evaluation_name, name, actor, metric, direction,
   CASE WHEN direction IN ('max', 'min') AND fold_mean IS NOT NULL
     THEN RANK() OVER (PARTITION BY evaluation, metric
@@ -286,7 +290,8 @@ SELECT a.evaluation, a.evaluation_name, a.source, a.actor, a.metric, a.fold, a.l
 FROM f a JOIN f b ON b.evaluation = a.evaluation AND b.pipeline <> a.pipeline
   AND b.fold = a.fold AND b.metric = a.metric;
 
-CREATE VIEW head_to_head AS WITH d AS (
+CREATE VIEW head_to_head AS WITH hosts AS MATERIALIZED (SELECT * FROM score_host),
+d AS (
   SELECT *, AVG(delta) OVER (PARTITION BY score, reference_score, metric) AS mean
   FROM pair_fold),
 h AS (SELECT evaluation, evaluation_name, source, actor, metric, pipeline, name,
@@ -300,8 +305,12 @@ FROM d GROUP BY score, reference_score, metric)
 SELECT h.*,
   json_extract(a.payload,'$.aggregate."' || h.metric || '"')
     - json_extract(b.payload,'$.aggregate."' || h.metric || '"') AS pooled_delta,
-  delta_mean * sqrt(n_folds) / delta_std AS t
-FROM h JOIN event a ON a.id = h.score JOIN event b ON b.id = h.reference_score;
+  delta_mean * sqrt(n_folds) / delta_std AS t,
+  CASE WHEN COALESCE(ha.hosts, 1) > 1 OR COALESCE(hb.hosts, 1) > 1
+    OR ha.host <> hb.host THEN 1 ELSE 0 END AS mixed_hosts
+FROM h JOIN event a ON a.id = h.score JOIN event b ON b.id = h.reference_score
+LEFT JOIN hosts ha ON ha.score = h.score
+LEFT JOIN hosts hb ON hb.score = h.reference_score;
 
 CREATE VIEW event_note AS SELECT seq, id, at, actor, key AS tag,
   json_extract(payload,'$.text') AS text, json_extract(payload,'$.about') AS about
