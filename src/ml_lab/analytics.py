@@ -5,7 +5,10 @@ The views pair scores fold by fold; at one fold, or to read the noise of a poole
 metric, pair the series a score stores. A metric that adds over rows (a PnL, a summed
 loss) has the sum of row differences as its pooled difference. Two scores pair when
 their folds' test ranges cover the same rows in row order, so a refit-cadence twin of
-an evaluation, the same rows under finer folds, pairs against the house score.
+an evaluation, the same rows under finer folds, pairs against the house score. A
+metric that does not add over rows (an AUC, a correlation, a Sharpe) has no row
+differences to sum: ``paired_metric`` resamples the two series together and reads the
+spread of the metric's difference, which is the only paired read at one fold.
 ``predictions`` reads what a score scored, for a plot or an analysis outside a scorer.
 
 Examples
@@ -15,6 +18,9 @@ Examples
 2.1
 >>> paired_sets(ledger, evaluation, "sharpe", seeds_b, seeds_a).t  # doctest: +SKIP
 1.7
+>>> read = paired_metric(ledger, score_a, score_b, metrics, "auc")  # doctest: +SKIP
+>>> read.delta / read.se  # doctest: +SKIP
+2.6
 >>> predictions(ledger, evaluation, pipeline).ranges  # doctest: +SKIP
 ((800, 1000), (1000, 1200))
 """
@@ -22,7 +28,7 @@ Examples
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -101,19 +107,7 @@ def paired(
         their folds cover different rows, or the series differ in length.
     """
     (a, rows_a), (b, rows_b) = (_series(ledger, s, column) for s in (score_a, score_b))
-    if _dataset(ledger, score_a) != _dataset(ledger, score_b):
-        raise Refused("the two scores are on different datasets; pair rows of one")
-    same = _tests(ledger, score_a) == _tests(ledger, score_b)
-    if not same and _covered(ledger, score_a) != _covered(ledger, score_b):
-        raise Refused(
-            "the two scores cover different rows; pair scores of one evaluation, or "
-            "of two whose folds' test ranges concatenate to the same rows"
-        )
-    if len(a) != len(b):
-        raise Refused(
-            f"the two scores store series of {len(a)} and {len(b)} rows over the "
-            "same rows; a series pairs row by row"
-        )
+    _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
     d = a - b
     se_block = None
     if block_rows is not None:
@@ -126,6 +120,140 @@ def paired(
     folds = tuple(float(v) for v in np.add.reduceat(d, cuts))
     return Paired(
         len(d), float(d.sum()), float(np.sqrt(len(d)) * d.std(ddof=1)), se_block, folds
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class MetricPaired:
+    """Two scores' series resampled together: a metric's difference and its spread.
+
+    Attributes
+    ----------
+    n : int
+        Rows paired.
+    n_folds : int
+        The first score's folds, the strata of the resampling.
+    delta : float
+        The mean over those folds of the metric on the first score's series minus
+        the metric on the second's: ``head_to_head.delta_mean`` when both scores are
+        of one evaluation.
+    se : float
+        The standard deviation of that difference over the resamples.
+    low, high : float
+        Its 2.5th and 97.5th percentiles over the resamples.
+    fold_deltas : tuple[float, ...]
+        The per-fold differences on the stored series, in fold order.
+    resamples : int
+        The resamples drawn.
+    """
+
+    n: int
+    n_folds: int
+    delta: float
+    se: float
+    low: float
+    high: float
+    fold_deltas: tuple[float, ...]
+    resamples: int
+
+
+def paired_metric(
+    ledger: Ledger,
+    score_a: str,
+    score_b: str,
+    metrics: Callable[[np.ndarray], dict[str, float]],
+    metric: str,
+    block_rows: int = 1,
+    resamples: int = RESAMPLES,
+) -> MetricPaired:
+    """A paired bootstrap of one metric over two scores' stored series.
+
+    For a metric that does not add over rows, and for any metric at one fold, where
+    ``head_to_head`` has no ``t``. Each resample draws the same rows from both
+    series, within each of the first score's folds, so the pairing and the fold
+    sizes hold, computes the metric per fold on both and takes the mean difference.
+    The draws are under a fixed seed, so one call returns one number. ``metrics``
+    receives a series as it was stored: ``(rows,)`` when it has one column, else
+    ``(rows, c)`` in the stored column order.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger holding both scores.
+    score_a, score_b : str
+        Score ids; the difference is ``score_a`` minus ``score_b``.
+    metrics : Callable[[np.ndarray], dict[str, float]]
+        The scorer's ``metrics``, or any function of a series returning named
+        numbers.
+    metric : str
+        The name to read from what ``metrics`` returns.
+    block_rows : int, optional
+        Rows per resampled block: 1 draws rows independently, more draws contiguous
+        blocks, for a series whose rows depend on their neighbours.
+    resamples : int, optional
+        How many resamples to draw.
+
+    Returns
+    -------
+    MetricPaired
+        The difference on the stored series with its bootstrap spread.
+
+    Raises
+    ------
+    Refused
+        When ``paired`` would refuse the two scores, ``metrics`` does not return
+        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, or the metric
+        is not finite on the stored series or on a resample.
+    """
+    if block_rows < 1 or resamples < 2:
+        raise Refused(
+            f"block_rows={block_rows} and resamples={resamples}: a block holds at "
+            "least one row and a spread needs at least two resamples"
+        )
+    (a, rows_a), (b, _) = (_table(ledger, s) for s in (score_a, score_b))
+    _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
+    cuts = np.cumsum([0, *rows_a])
+    folds = list(zip(cuts[:-1], cuts[1:], strict=True))
+
+    def difference(rows: np.ndarray | slice, what: str) -> float:
+        values = []
+        for series in (a, b):
+            named = metrics(series[rows])
+            if metric not in named:
+                raise Refused(f"metrics returns {sorted(named)}, not {metric}")
+            values.append(float(named[metric]))
+        if not np.isfinite(values).all():
+            raise Refused(
+                f"{metric} is not finite on {what}; a fold too small for the "
+                "metric cannot be resampled, so pair scores with larger folds"
+            )
+        return values[0] - values[1]
+
+    stored = tuple(difference(slice(lo, hi), "the stored series") for lo, hi in folds)
+    random = np.random.default_rng(SEED)
+    draws = np.array(
+        [
+            np.mean(
+                [
+                    difference(
+                        _draw(random, int(lo), int(hi), block_rows), "a resample"
+                    )
+                    for lo, hi in folds
+                ]
+            )
+            for _ in range(resamples)
+        ]
+    )
+    low, high = np.percentile(draws, [2.5, 97.5])
+    return MetricPaired(
+        len(a),
+        len(folds),
+        float(np.mean(stored)),
+        float(draws.std(ddof=1)),
+        float(low),
+        float(high),
+        stored,
+        resamples,
     )
 
 
@@ -301,14 +429,56 @@ def predictions(ledger: Ledger, evaluation: str, pipeline: str) -> Predictions:
 
 
 def _series(ledger: Ledger, score: str, column: str) -> tuple[np.ndarray, list[int]]:
+    arrays, fold_rows = _stored(ledger, score)
+    if column not in arrays:
+        raise Refused(f"score {score} stores series {list(arrays)}, not {column}")
+    return arrays[column], fold_rows
+
+
+def _table(ledger: Ledger, score: str) -> tuple[np.ndarray, list[int]]:
+    """A score's whole series as its scorer returned it: ``(rows,)`` when it has one
+    column, else ``(rows, c)`` in the stored column order.
+    """
+    arrays, fold_rows = _stored(ledger, score)
+    columns = list(arrays.values())
+    table = columns[0] if len(columns) == 1 else np.column_stack(columns)
+    return table, fold_rows
+
+
+def _stored(ledger: Ledger, score: str) -> tuple[dict[str, np.ndarray], list[int]]:
     event = ledger.latest(Event.SCORE, score)
     if event is None:
         raise Refused(f"score {score} is not in {ledger.root}; pass a score id")
     stored = event["payload"]["series"]
-    arrays = formats.arrays_load(ledger.get_blob(stored["sha"]))
-    if column not in arrays:
-        raise Refused(f"score {score} stores series {list(arrays)}, not {column}")
-    return arrays[column], stored["fold_rows"]
+    return formats.arrays_load(ledger.get_blob(stored["sha"])), stored["fold_rows"]
+
+
+def _refuse_unpaired(ledger: Ledger, score_a: str, score_b: str, n_a: int, n_b: int):
+    """Refuse two scores whose series do not pair row by row."""
+    if _dataset(ledger, score_a) != _dataset(ledger, score_b):
+        raise Refused("the two scores are on different datasets; pair rows of one")
+    same = _tests(ledger, score_a) == _tests(ledger, score_b)
+    if not same and _covered(ledger, score_a) != _covered(ledger, score_b):
+        raise Refused(
+            "the two scores cover different rows; pair scores of one evaluation, or "
+            "of two whose folds' test ranges concatenate to the same rows"
+        )
+    if n_a != n_b:
+        raise Refused(
+            f"the two scores store series of {n_a} and {n_b} rows over the "
+            "same rows; a series pairs row by row"
+        )
+
+
+def _draw(random: np.random.Generator, lo: int, hi: int, block_rows: int) -> np.ndarray:
+    """Rows ``lo`` to ``hi`` resampled with replacement, row by row or in contiguous
+    blocks of ``block_rows``, the last of which may be short.
+    """
+    if block_rows == 1:
+        return random.integers(lo, hi, hi - lo)
+    starts = np.arange(lo, hi, block_rows)
+    picked = starts[random.integers(0, len(starts), len(starts))]
+    return np.concatenate([np.arange(s, min(s + block_rows, hi)) for s in picked])
 
 
 def _fold_values(
