@@ -87,9 +87,18 @@ FROM event WHERE type='dataset_recorded';
 
 CREATE VIEW event_pipeline AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.name') AS name, json_extract(payload,'$.params') AS params,
-  json_extract(payload,'$.declaration') AS declaration
+  json_extract(payload,'$.declaration') AS declaration,
+  COALESCE(json_extract(payload,'$.fields'), json_extract(payload,'$.declaration'))
+    AS fields
 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY seq DESC) AS rn
       FROM event WHERE type='pipeline_declared') WHERE rn = 1;
+
+CREATE VIEW pipeline_field AS SELECT p.id AS pipeline, p.name,
+  replace(replace(substr(t.fullkey, 3), '"', ''), '.__function__', '') AS field,
+  t.value AS value
+FROM event_pipeline p, json_tree(p.fields) t
+WHERE t.type NOT IN ('object', 'array', 'null')
+  AND replace(t.fullkey, '"', '') <> '$.__type__';
 
 CREATE VIEW event_evaluation AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.name') AS name,
@@ -209,11 +218,14 @@ WHERE e.type='score_recorded';
 
 CREATE VIEW score_latest AS WITH c AS MATERIALIZED (
   SELECT DISTINCT evaluation, pipeline FROM pipeline_current),
-v AS MATERIALIZED (SELECT evaluation FROM evaluation_current)
+v AS MATERIALIZED (SELECT evaluation FROM evaluation_current),
+x AS MATERIALIZED (SELECT json_each.value AS pipeline, MAX(n.seq) AS seq
+  FROM event n, json_each(n.payload,'$.about')
+  WHERE n.type='note_recorded' AND n.key='retract' GROUP BY 1)
 SELECT l.evaluation, e.name AS evaluation_name,
   l.pipeline, p.name, e.dataset, d.source, l.actor, l.score, l.run, l.seq, l.at,
   CASE WHEN c.pipeline IS NOT NULL AND (e.name = '' OR v.evaluation IS NOT NULL)
-    THEN 1 ELSE 0 END AS current
+    AND (x.seq IS NULL OR x.seq < l.seq) THEN 1 ELSE 0 END AS current
 FROM (SELECT evaluation, pipeline, actor, id AS score, run, seq, at,
         ROW_NUMBER() OVER (PARTITION BY evaluation, pipeline ORDER BY seq DESC) AS rn
       FROM event_score) l
@@ -222,6 +234,7 @@ JOIN event_evaluation e ON e.id = l.evaluation
 JOIN event_dataset d ON d.id = e.dataset
 LEFT JOIN c ON c.evaluation = l.evaluation AND c.pipeline = l.pipeline
 LEFT JOIN v ON v.evaluation = l.evaluation
+LEFT JOIN x ON x.pipeline = l.pipeline
 WHERE l.rn = 1;
 
 CREATE VIEW score_fit AS WITH RECURSIVE
@@ -249,6 +262,10 @@ SELECT DISTINCT so.score, so.evaluation, so.pipeline, f.id AS fit,
   json_extract(f.payload,'$.label') AS label,
   json_extract(f.payload,'$.duration_s') AS duration_s
 FROM stands_on so JOIN event f ON f.type='fit_computed' AND f.id = so.fit;
+
+CREATE VIEW score_host AS SELECT sf.score, COUNT(DISTINCT f.host) AS hosts,
+  MIN(f.host) AS host
+FROM score_fit sf JOIN event f ON f.id = sf.fit GROUP BY sf.score;
 
 CREATE VIEW board AS SELECT source, evaluation_name, name, actor, metric, direction,
   CASE WHEN direction IN ('max', 'min') AND fold_mean IS NOT NULL
@@ -279,7 +296,8 @@ SELECT a.evaluation, a.evaluation_name, a.source, a.actor, a.metric, a.fold, a.l
 FROM f a JOIN f b ON b.evaluation = a.evaluation AND b.pipeline <> a.pipeline
   AND b.fold = a.fold AND b.metric = a.metric;
 
-CREATE VIEW head_to_head AS WITH d AS (
+CREATE VIEW head_to_head AS WITH hosts AS MATERIALIZED (SELECT * FROM score_host),
+d AS (
   SELECT *, AVG(delta) OVER (PARTITION BY score, reference_score, metric) AS mean
   FROM pair_fold),
 h AS (SELECT evaluation, evaluation_name, source, actor, metric, pipeline, name,
@@ -293,8 +311,12 @@ FROM d GROUP BY score, reference_score, metric)
 SELECT h.*,
   json_extract(a.payload,'$.aggregate."' || h.metric || '"')
     - json_extract(b.payload,'$.aggregate."' || h.metric || '"') AS pooled_delta,
-  delta_mean * sqrt(n_folds) / delta_std AS t
-FROM h JOIN event a ON a.id = h.score JOIN event b ON b.id = h.reference_score;
+  delta_mean * sqrt(n_folds) / delta_std AS t,
+  CASE WHEN COALESCE(ha.hosts, 1) > 1 OR COALESCE(hb.hosts, 1) > 1
+    OR ha.host <> hb.host THEN 1 ELSE 0 END AS mixed_hosts
+FROM h JOIN event a ON a.id = h.score JOIN event b ON b.id = h.reference_score
+LEFT JOIN hosts ha ON ha.score = h.score
+LEFT JOIN hosts hb ON hb.score = h.reference_score;
 
 CREATE VIEW event_note AS SELECT seq, id, at, actor, key AS tag,
   json_extract(payload,'$.text') AS text, json_extract(payload,'$.about') AS about

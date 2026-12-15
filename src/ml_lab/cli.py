@@ -176,7 +176,7 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
             if isinstance(value, int):
                 vars(total)[field.name] += value
         if args.dry_run:
-            print(f"dry run: would compute {_counts(report)}; reuse {_reuse(report)}")
+            print(f"dry run: would compute {_counts(report)}; reused {_reuse(report)}")
         elif not report.run:
             print(
                 f"up to date: {report.scores_reused} scores; {report.features_reused} "
@@ -189,11 +189,13 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
             scored = [p for p in live if p.id not in report.failed_ids]
             for line in _summary(ledger, evaluation, scored, reference):
                 print(line)
+        if evaluation.confirm:
+            print(_confirmed(ledger, evaluation))
     if len(evaluations) > 1:
         verb = "would compute" if args.dry_run else "computed"
         print(
             f"total over {len(evaluations)} evaluations: {verb} {_counts(total)}; "
-            f"reuse {_reuse(total)}"
+            f"reused {_reuse(total)}"
         )
     if args.dry_run and total.features_computed:
         print(
@@ -237,7 +239,8 @@ def _summary(
 ) -> list[str]:
     """One line per scored pipeline and metric: the fold mean and spread from
     ``board``, the fit seconds the score stands on, against ``reference`` the paired
-    t and wins from ``head_to_head``, and the fits' numeric facts as ranges.
+    delta with its spread, the t and the wins from ``head_to_head``, marked when the
+    pair's fits ran on several hosts, and the fits' numeric facts as ranges.
     """
     if not pipelines:
         return []
@@ -263,7 +266,9 @@ def _summary(
         paired = {
             (r["metric"], r["pipeline"]): r
             for r in ledger.sql(
-                "SELECT metric, pipeline, t, wins, n_folds FROM head_to_head "
+                "SELECT metric, pipeline, delta_mean, delta_std, t, wins, n_folds, "
+                "mixed_hosts "
+                "FROM head_to_head "
                 f"WHERE evaluation = ? AND reference = ? AND pipeline IN ({marks})",
                 (evaluation.id, reference.id, *ids),
             )
@@ -271,25 +276,44 @@ def _summary(
     lines = []
     for r in rows:
         label = r["name"] or r["pipeline"]
-        line = (
-            f"  {r['metric']} {label}: {_number(r['fold_mean'])} "
-            f"±{_number(r['fold_std'])} over {r['n_folds']} folds"
-        )
+        line = f"  {r['metric']} {label}: {_number(r['fold_mean'])} "
+        if r["n_folds"] == 1:
+            line += "over 1 fold"
+        else:
+            line += f"±{_number(r['fold_std'])} over {r['n_folds']} folds"
         cost = costs.get(r["score"])
         if cost is not None:
             line += f", fit {_number(cost['seconds'])} s"
         pair = paired.get((r["metric"], r["pipeline"]))
         if pair is not None and reference is not None:
             against = reference.name or reference.id
-            line += (
-                f"; t {_number(pair['t'], '+')}, wins {pair['wins']}/{pair['n_folds']} "
-                f"vs {against}"
-            )
+            line += f"; delta {_number(pair['delta_mean'], '+')} "
+            if pair["n_folds"] == 1:
+                line += f"vs {against}, one fold: pair the scores with paired_metric"
+            else:
+                line += (
+                    f"±{_number(pair['delta_std'])}, t {_number(pair['t'], '+')}, "
+                    f"wins {pair['wins']}/{pair['n_folds']} vs {against}"
+                )
+            if pair["mixed_hosts"]:
+                line += " (fits on several hosts)"
         if cost is not None:
             facts = _fact_ranges(json.loads(cost["facts"]))
             line += f"; {facts}" if facts else ""
-        lines.append(line)
+        lines.append(f"{line}; score {r['score']}")
     return lines
+
+
+def _confirmed(ledger: Ledger, evaluation: Evaluation) -> str:
+    """How many pipelines the confirming evaluation has scored, so a reader sees how
+    often the confirmation range has been read.
+    """
+    (row,) = ledger.sql(
+        "SELECT COUNT(DISTINCT pipeline) AS n FROM event_score WHERE evaluation = ?",
+        (evaluation.id,),
+    )
+    plural = "" if row["n"] == 1 else "s"
+    return f"  confirmation range: {row['n']} pipeline{plural} scored on it so far"
 
 
 def _fact_ranges(facts: list[str | None]) -> str:
@@ -326,11 +350,11 @@ def _featured(report: runs.RunReport) -> bool:
 
 
 def _reuse(report: runs.RunReport) -> str:
-    """The reused counts of a report in the order of ``_counts``."""
-    features = f"{report.features_reused}, " if _featured(report) else ""
+    """The reused counts of a report as one phrase, in the order of ``_counts``."""
+    features = f"features {report.features_reused}, " if _featured(report) else ""
     return (
-        f"{features}{report.fits_reused}, {report.predictions_reused}, "
-        f"{report.scores_reused}"
+        f"{features}fits {report.fits_reused}, predictions "
+        f"{report.predictions_reused}, scores {report.scores_reused}"
     )
 
 

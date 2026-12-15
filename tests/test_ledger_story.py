@@ -18,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import platform
 import py_compile
 import re
 import shutil
@@ -509,12 +510,16 @@ def test_the_package_exports_what_a_project_imports():
         "Range",
         "Scorer",
         "Segments",
+        "changes",
         "inner_split",
         "load",
         "mean_blend",
+        "merge",
         "note",
         "paired",
+        "paired_metric",
         "paired_sets",
+        "pipeline_fields",
         "predictions",
         "rank_blend",
         "record",
@@ -773,11 +778,14 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
     args = ["--root", str(ledger.root), "run", str(shared)]
     assert cli.main([*args, "--reference", "ridge_1m"]) == 0
     out = capsys.readouterr().out
-    line = r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; t [+-]\S+, wins "
-    assert re.search(line + r"\d+/\d+ vs ridge_1m$", out, re.M), out
+    line = (
+        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; "
+        r"delta [+-]\S+ ±\S+, t [+-]\S+, wins "
+    )
+    assert re.search(line + r"\d+/\d+ vs ridge_1m; score \w+$", out, re.M), out
     assert cli.main(args) == 0
     assert re.search(
-        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s$",
+        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; score \w+$",
         capsys.readouterr().out,
         re.M,
     )
@@ -787,6 +795,34 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
     assert "vs ridge_1m" in capsys.readouterr().out
     assert cli.main([*args, "--reference", "nope"]) == 1
     assert "matches 0 of the pipelines run" in capsys.readouterr().err
+
+
+def test_a_pair_whose_fits_ran_on_two_hosts_is_flagged(
+    ledger, dataset, scratch, capsys, monkeypatch
+):
+    module = scratch / "hosts.py"
+    module.write_text(
+        "from tests import synthetic\n"
+        "pipelines = [synthetic.ridge(1), synthetic.ridge(3)]\n"
+        "def evaluations(d):\n    return [synthetic.evaluation(d)]\n"
+    )
+    evaluation = synthetic.evaluation(dataset)
+    _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
+    monkeypatch.setattr(platform, "node", lambda: "another-host")
+    args = ["--root", str(ledger.root), "run", str(module), "--reference", "ridge_1m"]
+    assert cli.main(args) == 0
+    assert re.search(r"vs ridge_1m \(fits on several hosts\)", capsys.readouterr().out)
+    flagged = {
+        (r["name"], r["reference_name"]): r["mixed_hosts"]
+        for r in ledger.sql(
+            "SELECT name, reference_name, mixed_hosts FROM head_to_head "
+            "WHERE metric = 'pnl'"
+        )
+    }
+    assert flagged[("ridge_3m", "ridge_1m")] == flagged[("ridge_6m", "ridge_3m")] == 1
+    assert flagged[("ridge_6m", "ridge_1m")] == flagged[("ridge_1m", "ridge_6m")] == 0
+    hosts = {r["hosts"] for r in ledger.sql("SELECT hosts FROM score_host")}
+    assert hosts == {1}
 
 
 def test_a_dry_run_counts_shared_work_once_as_the_run_does(
@@ -804,7 +840,7 @@ def test_a_dry_run_counts_shared_work_once_as_the_run_does(
         " for c in (0.001, 0.01)]\n"
     )
     args = ["--root", str(ledger.root), "run", str(shared)]
-    counts = r"fits (\d+), predictions (\d+), scores (\d+)"
+    counts = r"(?<!reused )fits (\d+), predictions (\d+), scores (\d+)"
     assert cli.main([*args, "--dry-run"]) == 0
     dry = re.findall(counts, capsys.readouterr().out)
     assert cli.main(args) == 0
@@ -1036,6 +1072,26 @@ def test_a_fit_reads_the_auxiliary_head_on_its_view(ledger):
         "SELECT json_extract(facts, '$.auxiliary_rows') AS head FROM event_fit "
         "WHERE pipeline = ?",
         (headed.id,),
+    )
+    assert len(facts) == 3 and all(r["head"] == 200 for r in facts)
+
+
+def test_a_fit_with_features_reads_the_auxiliary_head_on_its_view(ledger):
+    dataset, n = _headed(ledger)
+    rows = load(ledger, dataset)
+    train = ((0, 300), (400, n))
+    assert splits.judged(rows, train) == ((200, 300), (400, n))
+    assert splits.auxiliary(rows, train) == ((0, 200),)
+    assert splits.judged(rows, ((0, 150),)) == ()
+    assert splits.auxiliary(rows, ((250, n),)) == ()
+    split = splits.BlockedKFold(n_splits=3)
+    headed = dataclasses.replace(synthetic.ridge(0), fit=synthetic.headed_fit)
+    featured = synthetic.featured(headed, synthetic.doubled_f0, "headed_x2")
+    assert not _run(ledger, synthetic.evaluation(dataset, split=split), featured).failed
+    facts = ledger.sql(
+        "SELECT json_extract(facts, '$.auxiliary_rows') AS head FROM event_fit "
+        "WHERE pipeline = ?",
+        (featured.id,),
     )
     assert len(facts) == 3 and all(r["head"] == 200 for r in facts)
 
@@ -2416,6 +2472,27 @@ def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
         _run(ledger, plain, synthetic.ridge(1))
     confirm = dataclasses.replace(plain, confirm=True)
     assert confirm.id != plain.id
+    ridge = synthetic.ridge(1)
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    for dry in (True, False):
+        with pytest.raises(
+            Refused,
+            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no run "
+            "has declared; .* score them under the validation evaluation first",
+        ):
+            _run(ledger, confirm, ridge, dry=dry)
+    with pytest.raises(Refused, match="a note is about ids the log holds"):
+        ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
+    assert _run(ledger, before, ridge).scores_recorded == 1
+    ml_lab.note(ledger, "ridge_1m is the reference", tag="decision", about=[ridge.id])
+    for dry in (True, False):
+        with pytest.raises(
+            Refused,
+            match=rf"confirming evaluation {confirm.id} lists ridge_1m, which no plan "
+            rf"names; .* --tag plan --about {ridge.id}",
+        ):
+            _run(ledger, confirm, ridge, dry=dry)
+    ml_lab.note(ledger, "confirm ridge_1m", tag="plan", about=[ridge.id])
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_reused == 1
     (declared,) = ledger.sql(
@@ -2433,6 +2510,13 @@ def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
     test = synthetic.evaluation(dataset, split=RowsSplit(((0, tail),), (tail, n)))
     report = _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
     assert report.scores_recorded == 1
+    ml_lab.note(ledger, "a second look", tag="retract", about=[ridge.id])
+    retried = _run(ledger, confirm, synthetic.ridge(1))
+    assert not retried.scores_recorded
+    assert (
+        "a confirming evaluation scores each pipeline once"
+        in (retried.failed["ridge_1m"])
+    )
 
 
 def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger):
@@ -2442,7 +2526,8 @@ def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger
             RowsSplit(((0, 100),), (100, tail))
         ),
         rf"confirming and fold rows validates rows {start} to {n}, past row {tail} "
-        "where the dataset's sealed tail starts": RowsSplit(((0, start),), (start, n)),
+        rf"where the dataset's sealed tail starts; .* Holdout\(train_size={start}, "
+        rf"test_size={tail - start}\)": RowsSplit(((0, start),), (start, n)),
         rf"fold rows trains on rows 0 to {start + 20}, past row {start} where the "
         "dataset's confirmation range starts": (
             RowsSplit(((0, start + 20),), (start + 20, tail))
@@ -2468,6 +2553,35 @@ def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger
         _run(ledger, dataclasses.replace(unconfirmed, confirm=True), synthetic.ridge(1))
 
 
+def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
+    ledger, scratch, capsys
+):
+    dataset, start, tail, n = _confirmed(ledger)
+    module = scratch / "confirm.py"
+    module.write_text(
+        "import dataclasses\n"
+        "from ml_lab import splits\n"
+        "from tests import synthetic\n"
+        "pipelines = [synthetic.ridge(1)]\n"
+        "def evaluations(d):\n"
+        f"    held = splits.Holdout(train_size={start}, test_size={tail - start})\n"
+        "    return [dataclasses.replace(synthetic.evaluation(d, split=held), "
+        "confirm=True, name='confirm')]\n"
+    )
+    args = ["--root", str(ledger.root), "run", str(module)]
+    assert cli.main(args) == 1
+    assert "lists ridge_1m, which no run has declared" in capsys.readouterr().err
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    _run(ledger, before, synthetic.ridge(1))
+    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert "  confirmation range: 1 pipeline scored on it so far" in out
+    assert re.search(
+        r"^  pnl ridge_1m: \S+ over 1 fold, fit \S+ s; score \w+$", out, re.M
+    )
+
+
 def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
     dataset, start, tail, n = _confirmed(ledger, sealed=False)
     assert tail == n
@@ -2477,6 +2591,9 @@ def test_a_confirmation_range_without_a_tail_runs_to_the_end(ledger):
     confirm = dataclasses.replace(
         synthetic.evaluation(dataset, split=split), confirm=True
     )
+    before = synthetic.evaluation(dataset, split=RowsSplit(((0, 100),), (100, start)))
+    _run(ledger, before, synthetic.ridge(1))
+    ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
     assert _run(ledger, confirm, synthetic.ridge(1)).scores_recorded == 1
 
 
@@ -3140,6 +3257,122 @@ def test_pair_fold_holds_the_pairs_head_to_head_sums(ledger, evaluation):
     assert [p["label"] for p in pairs] == [f.label for f in folds]
 
 
+def test_a_retract_note_refits_a_pipeline_under_new_ids(ledger, evaluation):
+    one, six = synthetic.ridge(1), synthetic.ridge(6)
+    first = _run(ledger, evaluation, one, six)
+    assert first.fits_computed and not _run(ledger, evaluation, one, six).fits_computed
+    before = _latest(ledger, evaluation)
+    ml_lab.note(ledger, "fit under a tool bug", tag="retract", about=[one.id])
+    current = "SELECT name, current FROM board WHERE metric = 'pnl' ORDER BY name"
+    assert [r["current"] for r in ledger.sql(current)] == [0, 1]
+    lines: list[str] = []
+    dry = _run(ledger, evaluation, one, six, dry=True, log=lines.append)
+    assert dry.fits_computed == first.fits_computed // 2
+    assert any("would fit ridge_1m" in x and "retracted by 1 note" in x for x in lines)
+    again = _run(ledger, evaluation, one, six)
+    assert again.fits_computed == dry.fits_computed and again.scores_recorded == 1
+    after = _latest(ledger, evaluation)
+    assert after["ridge_1m"] != before["ridge_1m"]
+    assert after["ridge_6m"] == before["ridge_6m"]
+    assert [r["current"] for r in ledger.sql(current)] == [1, 1]
+    marked = ledger.sql(
+        "SELECT COUNT(*) AS n FROM event WHERE type = 'fit_computed' "
+        "AND json_extract(payload, '$.retracted') = 1"
+    )
+    assert marked[0]["n"] == again.fits_computed
+    assert not _run(ledger, evaluation, one, six).fits_computed
+
+
+def test_merge_applies_every_variants_changes_to_the_base():
+    base = synthetic.ridge(3)
+    shrunk = base.with_params(alpha=0.5).named("shrunk")
+    scaled = dataclasses.replace(
+        base, postprocess=synthetic.scale, postprocess_config=2.0, name="scaled"
+    )
+    lagged = dataclasses.replace(base, features=synthetic.lagged_f0, name="lagged")
+    assert ml_lab.changes(base, shrunk) == {"params.alpha": (1.0, 0.5)}
+    assert ml_lab.changes(base, base.named("other")) == {}
+    mixed = synthetic.blend(base, shrunk, shrink=0.0)
+    assert ml_lab.changes(mixed, synthetic.blend(base, shrunk, shrink=0.5)) == {
+        "params.shrink": (0.0, 0.5)
+    }
+    both = ml_lab.merge(base, shrunk, scaled, lagged)
+    assert both.name == "shrunk+scaled+lagged"
+    assert ml_lab.changes(base, both) == {
+        "features": (None, "tests.synthetic:lagged_f0"),
+        "params.alpha": (1.0, 0.5),
+        "postprocess": (None, "tests.synthetic:scale"),
+        "postprocess_config": (None, 2.0),
+    }
+    by_hand = dataclasses.replace(
+        base.with_params(alpha=0.5),
+        postprocess=synthetic.scale,
+        postprocess_config=2.0,
+        features=synthetic.lagged_f0,
+    )
+    assert both.id == by_hand.id
+    assert ml_lab.merge(base, shrunk, shrunk.named("again")).id == shrunk.id
+    assert ml_lab.merge(base, base.named("same"), name="kept").id == base.id
+    other = dataclasses.replace(base, features=synthetic.lagged_f1_as_f0, name="other")
+    stacked = ml_lab.merge(base, lagged, other)
+    assert stacked.features == (synthetic.lagged_f0, synthetic.lagged_f1_as_f0)
+    on_top = dataclasses.replace(
+        lagged, features=(synthetic.lagged_f0, synthetic.lagged_f1_as_f0), name="on_top"
+    )
+    assert ml_lab.merge(lagged, on_top, lagged.with_params(alpha=0.5)).features == (
+        synthetic.lagged_f0,
+        synthetic.lagged_f1_as_f0,
+    )
+    with pytest.raises(
+        Refused,
+        match=r"shrunk and strong both change params.alpha, to 0.5 and 4.0; they are "
+        "two levels of one factor",
+    ):
+        ml_lab.merge(base, shrunk, base.with_params(alpha=4.0).named("strong"))
+    swapped = dataclasses.replace(lagged, features=synthetic.lagged_f1_as_f0)
+    with pytest.raises(Refused, match="both change features"):
+        ml_lab.merge(lagged, on_top, swapped.named("swapped"))
+    with pytest.raises(Refused, match="merge needs at least one variant"):
+        ml_lab.merge(base)
+    wide = base.with_params(columns=(*synthetic.FEATURES, "a")).named("wide")
+    wider = base.with_params(columns=(*synthetic.FEATURES, "b", "a")).named("wider")
+    assert ml_lab.merge(base, wide, wider, shrunk).params.columns == (
+        *synthetic.FEATURES,
+        "a",
+        "b",
+    )
+    narrow = base.with_params(columns=("f0",)).named("narrow")
+    slow = base.with_params(train_window_months=6, alpha=4.0).named("slow")
+    with pytest.raises(Refused) as refused:
+        ml_lab.merge(base, shrunk, wide, slow, narrow)
+    assert re.search(
+        r"shrunk and slow both change params.alpha, to 0.5 and 4.0; wide and narrow "
+        r"both change params.columns, to .*; they are two levels of one factor",
+        str(refused.value),
+    )
+
+
+def test_pipeline_field_lists_each_declared_field_of_a_pipeline(ledger, evaluation):
+    base = synthetic.ridge(3)
+    shrunk = base.with_params(alpha=0.5).named("shrunk")
+    blend = ml_lab.mean_blend(base, shrunk, name="pair")
+    _run(ledger, evaluation, base, shrunk, blend)
+    listed = ledger.sql("SELECT pipeline, field, value FROM pipeline_field")
+    for pipeline in (base, shrunk, blend):
+        own = {r["field"]: r["value"] for r in listed if r["pipeline"] == pipeline.id}
+        assert own == ml_lab.pipeline_fields(pipeline)
+    fields = ml_lab.pipeline_fields(blend)
+    assert fields["members[1].params.alpha"] == 0.5
+    assert fields["predict"] == "ml_lab.experiment:mean_predict" and "fit" not in fields
+    effect = ledger.sql(
+        "SELECT f.value, h.delta_mean FROM head_to_head h "
+        "JOIN pipeline_field f ON f.pipeline = h.pipeline "
+        "WHERE h.reference = ? AND h.metric = 'pnl' AND f.field = 'params.alpha'",
+        (base.id,),
+    )
+    assert [r["value"] for r in effect] == [0.5]
+
+
 def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluation):
     _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
     (row,) = ledger.sql(
@@ -3165,6 +3398,50 @@ def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluati
     other = _latest(ledger, holdout)["ridge_1m"]
     with pytest.raises(Refused, match="cover different rows"):
         ml_lab.paired(ledger, a, other, "pnl")
+
+
+def _sharpe(series: np.ndarray) -> dict[str, float]:
+    pnl = series[:, 0]
+    return {"sharpe": float(pnl.mean() / pnl.std()), "pnl": float(pnl.sum())}
+
+
+def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation):
+    _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
+    (row,) = ledger.sql(
+        "SELECT score, reference_score, delta_mean, n_folds FROM head_to_head "
+        "WHERE name = 'ridge_1m' AND metric = 'pnl'"
+    )
+    a, b = row["score"], row["reference_score"]
+    summed = ml_lab.paired_metric(ledger, a, b, synthetic.sim_metrics, "pnl")
+    assert summed.n_folds == row["n_folds"] == len(summed.fold_deltas)
+    assert np.isclose(summed.delta, row["delta_mean"])
+    assert summed.low < summed.delta < summed.high
+    iid = ml_lab.paired(ledger, a, b, "pnl").se_iid / summed.n_folds
+    assert np.isclose(summed.se, iid, rtol=0.15)
+    ratio = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=200)
+    again = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=200)
+    assert ratio == again and ratio.se > 0 and ratio.resamples == 200
+    blocked = ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", 50, 200)
+    assert blocked.delta == ratio.delta and blocked.se != ratio.se
+    holdout = synthetic.evaluation(dataset, split=splits.Holdout(0.7))
+    _run(ledger, holdout, synthetic.ridge(1), synthetic.ridge(6))
+    one = _latest(ledger, holdout)
+    (pair,) = ledger.sql(
+        "SELECT t, delta_mean FROM head_to_head WHERE evaluation = ? "
+        "AND name = 'ridge_1m' AND metric = 'pnl'",
+        (holdout.id,),
+    )
+    single = ml_lab.paired_metric(
+        ledger, one["ridge_1m"], one["ridge_6m"], _sharpe, "pnl", resamples=200
+    )
+    assert pair["t"] is None and single.n_folds == 1 and single.se > 0
+    assert np.isclose(single.delta, pair["delta_mean"])
+    with pytest.raises(Refused, match="cover different rows"):
+        ml_lab.paired_metric(ledger, a, one["ridge_1m"], _sharpe, "sharpe")
+    with pytest.raises(Refused, match=r"metrics returns \['pnl', 'sharpe'\], not auc"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "auc")
+    with pytest.raises(Refused, match="a spread needs at least two resamples"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=1)
 
 
 def test_paired_pairs_a_refit_cadence_twin_over_the_same_rows(
@@ -3824,7 +4101,7 @@ def test_lab_run_counts_feature_sets_in_its_summary(ledger, dataset, scratch, ca
     out = capsys.readouterr().out
     assert re.search(
         r"^dry run: would compute features 1, fits \d+, predictions \d+, scores 1; "
-        r"reuse 0, 0, 0, 0$",
+        r"reused features 0, fits 0, predictions 0, scores 0$",
         out,
         re.M,
     )
@@ -3838,7 +4115,7 @@ def test_lab_run_counts_feature_sets_in_its_summary(ledger, dataset, scratch, ca
     out = capsys.readouterr().out
     assert re.search(
         r"^dry run: would compute features 0, fits 0, predictions 0, scores 0; "
-        r"reuse 1, \d+, \d+, 1$",
+        r"reused features 1, fits \d+, predictions \d+, scores 1$",
         out,
         re.M,
     )

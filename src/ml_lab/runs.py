@@ -108,7 +108,9 @@ def run(
     on a tail row no earlier fold of a sealed evaluation tested; the same for a
     confirming evaluation and the dataset's confirmation range, which an evaluation
     that is neither sealed nor confirming does not validate or train on, and an
-    evaluation declared both.
+    evaluation declared both; a confirming evaluation listing a pipeline that no
+    note tagged ``plan`` is about, so what is confirmed was named before the range
+    was read.
 
     Recorded as ``pipeline_failed``, after which the others continue and a rerun resumes
     from what was written: an error a function raises, noted with the fold's label; an
@@ -183,6 +185,8 @@ def run(
     refuse_sealed(
         evaluation, schedule, recorded["sealed_from"], recorded.get("confirm_from")
     )
+    if evaluation.confirm:
+        _refuse_unplanned(ledger, evaluation, pipelines)
     declare_evaluation(ledger, evaluation, schedule, dry)
     report = RunReport()
 
@@ -367,8 +371,42 @@ def _score(
         raise
     report.scores_recorded += 1
     context.log(
-        f"score {name} " + " ".join(f"{k}={v:.4g}" for k, v in aggregate.items())
+        f"score {name} pooled " + " ".join(f"{k}={v:.4g}" for k, v in aggregate.items())
     )
+
+
+def _refuse_unplanned(
+    ledger: Ledger, evaluation: Evaluation, pipelines: list[Pipeline]
+):
+    """A confirming evaluation scores what a plan named before the run: each listed
+    pipeline id is one a note tagged ``plan`` is about. A note names only ids the
+    log holds, so a planned pipeline was declared by an earlier run, and the log's
+    order says the plan came first.
+    """
+    planned = {
+        row["about"]
+        for row in ledger.sql("SELECT about FROM note_about WHERE tag = 'plan'")
+    }
+    unplanned = [p for p in pipelines if p.id not in planned]
+    new = [p for p in unplanned if ledger.latest(Event.PIPELINE, p.id) is None]
+    if new:
+        raise Refused(
+            f"confirming evaluation {evaluation.name or evaluation.id} lists "
+            f"{', '.join(p.name or p.id for p in new)}, which no run has declared; "
+            "the confirmation range confirms what was chosen on the rows before "
+            "it, so score them under the validation evaluation first, then name "
+            "them in a note tagged plan"
+        )
+    if unplanned:
+        names = ", ".join(p.name or p.id for p in unplanned)
+        ids = " ".join(p.id for p in unplanned)
+        raise Refused(
+            f"confirming evaluation {evaluation.name or evaluation.id} lists "
+            f"{names}, which no plan names; the confirmation range is read once "
+            "per pipeline, so record what is confirmed against what before it "
+            f'runs: lab note "<the reference, the candidate and the bar>" --tag '
+            f"plan --about {ids}"
+        )
 
 
 def _held_score(ledger: Ledger, evaluation: Evaluation, pipeline: Pipeline) -> str:

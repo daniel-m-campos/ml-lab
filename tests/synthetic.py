@@ -67,7 +67,9 @@ def dataset(ledger: Ledger, months: int = 12, seed: int = 7) -> str:
 class RidgeConfig:
     train_window_months: int
     alpha: float
-    columns: tuple[str, ...] = FEATURES
+    columns: tuple[str, ...] = dataclasses.field(
+        default=FEATURES, metadata={"merge": "append"}
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -108,6 +110,11 @@ def lagged_f0(dataset: Dataset) -> dict[str, np.ndarray]:
     """Yesterday's f0: row-causal, so the probe passes."""
     FEATURE_CALLS.append(dataset.rows)
     return {"f0_lag": np.concatenate([[np.nan], dataset.columns["f0"][:-1]])}
+
+
+def doubled_f0(dataset: Dataset) -> dict[str, np.ndarray]:
+    """Twice f0: row-wise and finite on every row."""
+    return {"f0_lag": 2.0 * dataset.columns["f0"]}
 
 
 def next_f0(dataset: Dataset) -> dict[str, np.ndarray]:

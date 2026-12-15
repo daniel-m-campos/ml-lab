@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import importlib.metadata
 
-from ml_lab.analytics import paired, paired_sets, predictions
+from ml_lab.analytics import paired, paired_metric, paired_sets, predictions
 from ml_lab.dataset import Dataset, FitView, Range, Segments, load, record
 from ml_lab.experiment import (
     Evaluation,
     Fitted,
     Pipeline,
     Scorer,
+    changes,
     mean_blend,
+    merge,
+    pipeline_fields,
     rank_blend,
 )
 from ml_lab.ledger import Ledger, note
@@ -35,10 +38,15 @@ __all__ = [
     "inner_split",
     "mean_blend",
     "rank_blend",
+    # combining variants of one pipeline
+    "merge",
+    "changes",
+    "pipeline_fields",
     # reading the log back
     "load",
     "predictions",
     "paired",
+    "paired_metric",
     "paired_sets",
     "note",
 ]
