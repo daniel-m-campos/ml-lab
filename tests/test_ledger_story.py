@@ -782,10 +782,10 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
         r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; "
         r"delta [+-]\S+ ±\S+, t [+-]\S+, wins "
     )
-    assert re.search(line + r"\d+/\d+ vs ridge_1m$", out, re.M), out
+    assert re.search(line + r"\d+/\d+ vs ridge_1m; score \w+$", out, re.M), out
     assert cli.main(args) == 0
     assert re.search(
-        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s$",
+        r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; score \w+$",
         capsys.readouterr().out,
         re.M,
     )
@@ -1078,6 +1078,12 @@ def test_a_fit_reads_the_auxiliary_head_on_its_view(ledger):
 
 def test_a_fit_with_features_reads_the_auxiliary_head_on_its_view(ledger):
     dataset, n = _headed(ledger)
+    rows = load(ledger, dataset)
+    train = ((0, 300), (400, n))
+    assert splits.judged(rows, train) == ((200, 300), (400, n))
+    assert splits.auxiliary(rows, train) == ((0, 200),)
+    assert splits.judged(rows, ((0, 150),)) == ()
+    assert splits.auxiliary(rows, ((250, n),)) == ()
     split = splits.BlockedKFold(n_splits=3)
     headed = dataclasses.replace(synthetic.ridge(0), fit=synthetic.headed_fit)
     featured = synthetic.featured(headed, synthetic.doubled_f0, "headed_x2")
@@ -2562,8 +2568,10 @@ def test_lab_run_refuses_an_unplanned_confirmation_and_counts_the_planned(
     _run(ledger, before, synthetic.ridge(1))
     ml_lab.note(ledger, "confirm", tag="plan", about=[synthetic.ridge(1).id])
     assert cli.main(args) == 0
-    assert "  confirmation range: 1 pipeline scored on it so far" in (
-        capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "  confirmation range: 1 pipeline scored on it so far" in out
+    assert re.search(
+        r"^  pnl ridge_1m: \S+ over 1 fold, fit \S+ s; score \w+$", out, re.M
     )
 
 
@@ -3293,6 +3301,22 @@ def test_merge_applies_every_variants_changes_to_the_base():
         ml_lab.merge(lagged, on_top, swapped.named("swapped"))
     with pytest.raises(Refused, match="merge needs at least one variant"):
         ml_lab.merge(base)
+    wide = base.with_params(columns=(*synthetic.FEATURES, "a")).named("wide")
+    wider = base.with_params(columns=(*synthetic.FEATURES, "b", "a")).named("wider")
+    assert ml_lab.merge(base, wide, wider, shrunk).params.columns == (
+        *synthetic.FEATURES,
+        "a",
+        "b",
+    )
+    narrow = base.with_params(columns=("f0",)).named("narrow")
+    slow = base.with_params(train_window_months=6, alpha=4.0).named("slow")
+    with pytest.raises(Refused) as refused:
+        ml_lab.merge(base, shrunk, wide, slow, narrow)
+    assert re.search(
+        r"shrunk and slow both change params.alpha, to 0.5 and 4.0; wide and narrow "
+        r"both change params.columns, to .*; they are two levels of one factor",
+        str(refused.value),
+    )
 
 
 def test_pipeline_field_lists_each_declared_field_of_a_pipeline(ledger, evaluation):

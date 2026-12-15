@@ -36,6 +36,7 @@ def declare_pipeline(ledger: Ledger, pipeline: Pipeline):
         {
             "name": pipeline.name,
             "declaration": identity.canonical(pipeline),
+            "fields": identity.canonical(pipeline, defaults=True),
             "params": identity.canonical(pipeline.params),
         },
         id=identity.content_hash({"id": pipeline.id, "name": pipeline.name}),

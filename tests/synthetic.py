@@ -67,7 +67,9 @@ def dataset(ledger: Ledger, months: int = 12, seed: int = 7) -> str:
 class RidgeConfig:
     train_window_months: int
     alpha: float
-    columns: tuple[str, ...] = FEATURES
+    columns: tuple[str, ...] = dataclasses.field(
+        default=FEATURES, metadata={"merge": "append"}
+    )
 
 
 @dataclasses.dataclass(frozen=True)

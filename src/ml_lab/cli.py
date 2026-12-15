@@ -276,27 +276,31 @@ def _summary(
     lines = []
     for r in rows:
         label = r["name"] or r["pipeline"]
-        line = (
-            f"  {r['metric']} {label}: {_number(r['fold_mean'])} "
-            f"±{_number(r['fold_std'])} over {r['n_folds']} folds"
-        )
+        line = f"  {r['metric']} {label}: {_number(r['fold_mean'])} "
+        if r["n_folds"] == 1:
+            line += "over 1 fold"
+        else:
+            line += f"±{_number(r['fold_std'])} over {r['n_folds']} folds"
         cost = costs.get(r["score"])
         if cost is not None:
             line += f", fit {_number(cost['seconds'])} s"
         pair = paired.get((r["metric"], r["pipeline"]))
         if pair is not None and reference is not None:
             against = reference.name or reference.id
-            line += (
-                f"; delta {_number(pair['delta_mean'], '+')} "
-                f"±{_number(pair['delta_std'])}, t {_number(pair['t'], '+')}, "
-                f"wins {pair['wins']}/{pair['n_folds']} vs {against}"
-            )
+            line += f"; delta {_number(pair['delta_mean'], '+')} "
+            if pair["n_folds"] == 1:
+                line += f"vs {against}, one fold: pair the scores with paired_metric"
+            else:
+                line += (
+                    f"±{_number(pair['delta_std'])}, t {_number(pair['t'], '+')}, "
+                    f"wins {pair['wins']}/{pair['n_folds']} vs {against}"
+                )
             if pair["mixed_hosts"]:
                 line += " (fits on several hosts)"
         if cost is not None:
             facts = _fact_ranges(json.loads(cost["facts"]))
             line += f"; {facts}" if facts else ""
-        lines.append(line)
+        lines.append(f"{line}; score {r['score']}")
     return lines
 
 

@@ -87,14 +87,16 @@ FROM event WHERE type='dataset_recorded';
 
 CREATE VIEW event_pipeline AS SELECT seq, key AS id, at, actor,
   json_extract(payload,'$.name') AS name, json_extract(payload,'$.params') AS params,
-  json_extract(payload,'$.declaration') AS declaration
+  json_extract(payload,'$.declaration') AS declaration,
+  COALESCE(json_extract(payload,'$.fields'), json_extract(payload,'$.declaration'))
+    AS fields
 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY seq DESC) AS rn
       FROM event WHERE type='pipeline_declared') WHERE rn = 1;
 
 CREATE VIEW pipeline_field AS SELECT p.id AS pipeline, p.name,
   replace(replace(substr(t.fullkey, 3), '"', ''), '.__function__', '') AS field,
   t.value AS value
-FROM event_pipeline p, json_tree(p.declaration) t
+FROM event_pipeline p, json_tree(p.fields) t
 WHERE t.type NOT IN ('object', 'array', 'null')
   AND replace(t.fullkey, '"', '') <> '$.__type__';
 
