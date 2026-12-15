@@ -218,11 +218,14 @@ WHERE e.type='score_recorded';
 
 CREATE VIEW score_latest AS WITH c AS MATERIALIZED (
   SELECT DISTINCT evaluation, pipeline FROM pipeline_current),
-v AS MATERIALIZED (SELECT evaluation FROM evaluation_current)
+v AS MATERIALIZED (SELECT evaluation FROM evaluation_current),
+x AS MATERIALIZED (SELECT json_each.value AS pipeline, MAX(n.seq) AS seq
+  FROM event n, json_each(n.payload,'$.about')
+  WHERE n.type='note_recorded' AND n.key='retract' GROUP BY 1)
 SELECT l.evaluation, e.name AS evaluation_name,
   l.pipeline, p.name, e.dataset, d.source, l.actor, l.score, l.run, l.seq, l.at,
   CASE WHEN c.pipeline IS NOT NULL AND (e.name = '' OR v.evaluation IS NOT NULL)
-    THEN 1 ELSE 0 END AS current
+    AND (x.seq IS NULL OR x.seq < l.seq) THEN 1 ELSE 0 END AS current
 FROM (SELECT evaluation, pipeline, actor, id AS score, run, seq, at,
         ROW_NUMBER() OVER (PARTITION BY evaluation, pipeline ORDER BY seq DESC) AS rn
       FROM event_score) l
@@ -231,6 +234,7 @@ JOIN event_evaluation e ON e.id = l.evaluation
 JOIN event_dataset d ON d.id = e.dataset
 LEFT JOIN c ON c.evaluation = l.evaluation AND c.pipeline = l.pipeline
 LEFT JOIN v ON v.evaluation = l.evaluation
+LEFT JOIN x ON x.pipeline = l.pipeline
 WHERE l.rn = 1;
 
 CREATE VIEW score_fit AS WITH RECURSIVE

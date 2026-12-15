@@ -2510,6 +2510,13 @@ def test_a_confirmation_range_is_scored_once_by_a_confirming_evaluation(ledger):
     test = synthetic.evaluation(dataset, split=RowsSplit(((0, tail),), (tail, n)))
     report = _run(ledger, dataclasses.replace(test, sealed=True), synthetic.ridge(1))
     assert report.scores_recorded == 1
+    ml_lab.note(ledger, "a second look", tag="retract", about=[ridge.id])
+    retried = _run(ledger, confirm, synthetic.ridge(1))
+    assert not retried.scores_recorded
+    assert (
+        "a confirming evaluation scores each pipeline once"
+        in (retried.failed["ridge_1m"])
+    )
 
 
 def test_a_confirming_evaluation_validates_its_range_and_trains_before_it(ledger):
@@ -3248,6 +3255,32 @@ def test_pair_fold_holds_the_pairs_head_to_head_sums(ledger, evaluation):
     assert {p["reference_name"] for p in pairs} == {"ridge_6m"}
     folds = evaluation.split.folds(load(ledger, evaluation.dataset_id))
     assert [p["label"] for p in pairs] == [f.label for f in folds]
+
+
+def test_a_retract_note_refits_a_pipeline_under_new_ids(ledger, evaluation):
+    one, six = synthetic.ridge(1), synthetic.ridge(6)
+    first = _run(ledger, evaluation, one, six)
+    assert first.fits_computed and not _run(ledger, evaluation, one, six).fits_computed
+    before = _latest(ledger, evaluation)
+    ml_lab.note(ledger, "fit under a tool bug", tag="retract", about=[one.id])
+    current = "SELECT name, current FROM board WHERE metric = 'pnl' ORDER BY name"
+    assert [r["current"] for r in ledger.sql(current)] == [0, 1]
+    lines: list[str] = []
+    dry = _run(ledger, evaluation, one, six, dry=True, log=lines.append)
+    assert dry.fits_computed == first.fits_computed // 2
+    assert any("would fit ridge_1m" in x and "retracted by 1 note" in x for x in lines)
+    again = _run(ledger, evaluation, one, six)
+    assert again.fits_computed == dry.fits_computed and again.scores_recorded == 1
+    after = _latest(ledger, evaluation)
+    assert after["ridge_1m"] != before["ridge_1m"]
+    assert after["ridge_6m"] == before["ridge_6m"]
+    assert [r["current"] for r in ledger.sql(current)] == [1, 1]
+    marked = ledger.sql(
+        "SELECT COUNT(*) AS n FROM event WHERE type = 'fit_computed' "
+        "AND json_extract(payload, '$.retracted') = 1"
+    )
+    assert marked[0]["n"] == again.fits_computed
+    assert not _run(ledger, evaluation, one, six).fits_computed
 
 
 def test_merge_applies_every_variants_changes_to_the_base():

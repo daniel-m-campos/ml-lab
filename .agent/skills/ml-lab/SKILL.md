@@ -70,6 +70,7 @@ A round has one reference, frozen for the round, and one integrator. Agents expl
 - Confirm once. The integrator writes the `plan` note naming the reference and the surviving pipeline with the bar, runs `confirm.py`, and reads `ml_lab.paired_metric` on the two confirming scores. A pipeline that clears the bar is the next round's reference; one that does not is recorded and dropped.
 - Seeds and blends come last, on the final reference. They add about the same small amount to every configuration and need no exploring.
 - Keep a round on one host, or refit the reference on each.
+- Retire fits a fault produced. The memo cannot see a tool bug or a bad machine, so a fix alone leaves the old fits reused. `lab note "<why>" --tag retract --about <pipeline ids>` makes the next run refit those pipelines under new ids; until then their scores read `current` 0. A retraction on a pipeline a confirming or sealed evaluation already scored does not buy a second score.
 
 ## Reading results
 
