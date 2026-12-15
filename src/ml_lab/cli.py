@@ -176,7 +176,7 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
             if isinstance(value, int):
                 vars(total)[field.name] += value
         if args.dry_run:
-            print(f"dry run: would compute {_counts(report)}; reuse {_reuse(report)}")
+            print(f"dry run: would compute {_counts(report)}; reused {_reuse(report)}")
         elif not report.run:
             print(
                 f"up to date: {report.scores_reused} scores; {report.features_reused} "
@@ -195,7 +195,7 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
         verb = "would compute" if args.dry_run else "computed"
         print(
             f"total over {len(evaluations)} evaluations: {verb} {_counts(total)}; "
-            f"reuse {_reuse(total)}"
+            f"reused {_reuse(total)}"
         )
     if args.dry_run and total.features_computed:
         print(
@@ -350,11 +350,11 @@ def _featured(report: runs.RunReport) -> bool:
 
 
 def _reuse(report: runs.RunReport) -> str:
-    """The reused counts of a report in the order of ``_counts``."""
-    features = f"{report.features_reused}, " if _featured(report) else ""
+    """The reused counts of a report as one phrase, in the order of ``_counts``."""
+    features = f"features {report.features_reused}, " if _featured(report) else ""
     return (
-        f"{features}{report.fits_reused}, {report.predictions_reused}, "
-        f"{report.scores_reused}"
+        f"{features}fits {report.fits_reused}, predictions "
+        f"{report.predictions_reused}, scores {report.scores_reused}"
     )
 
 

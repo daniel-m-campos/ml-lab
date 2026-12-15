@@ -840,7 +840,7 @@ def test_a_dry_run_counts_shared_work_once_as_the_run_does(
         " for c in (0.001, 0.01)]\n"
     )
     args = ["--root", str(ledger.root), "run", str(shared)]
-    counts = r"fits (\d+), predictions (\d+), scores (\d+)"
+    counts = r"(?<!reused )fits (\d+), predictions (\d+), scores (\d+)"
     assert cli.main([*args, "--dry-run"]) == 0
     dry = re.findall(counts, capsys.readouterr().out)
     assert cli.main(args) == 0
@@ -4101,7 +4101,7 @@ def test_lab_run_counts_feature_sets_in_its_summary(ledger, dataset, scratch, ca
     out = capsys.readouterr().out
     assert re.search(
         r"^dry run: would compute features 1, fits \d+, predictions \d+, scores 1; "
-        r"reuse 0, 0, 0, 0$",
+        r"reused features 0, fits 0, predictions 0, scores 0$",
         out,
         re.M,
     )
@@ -4115,7 +4115,7 @@ def test_lab_run_counts_feature_sets_in_its_summary(ledger, dataset, scratch, ca
     out = capsys.readouterr().out
     assert re.search(
         r"^dry run: would compute features 0, fits 0, predictions 0, scores 0; "
-        r"reuse 1, \d+, \d+, 1$",
+        r"reused features 1, fits \d+, predictions \d+, scores 1$",
         out,
         re.M,
     )
