@@ -509,13 +509,16 @@ def test_the_package_exports_what_a_project_imports():
         "Range",
         "Scorer",
         "Segments",
+        "changes",
         "inner_split",
         "load",
         "mean_blend",
+        "merge",
         "note",
         "paired",
         "paired_metric",
         "paired_sets",
+        "pipeline_fields",
         "predictions",
         "rank_blend",
         "record",
@@ -3139,6 +3142,76 @@ def test_pair_fold_holds_the_pairs_head_to_head_sums(ledger, evaluation):
     assert {p["reference_name"] for p in pairs} == {"ridge_6m"}
     folds = evaluation.split.folds(load(ledger, evaluation.dataset_id))
     assert [p["label"] for p in pairs] == [f.label for f in folds]
+
+
+def test_merge_applies_every_variants_changes_to_the_base():
+    base = synthetic.ridge(3)
+    shrunk = base.with_params(alpha=0.5).named("shrunk")
+    scaled = dataclasses.replace(
+        base, postprocess=synthetic.scale, postprocess_config=2.0, name="scaled"
+    )
+    lagged = dataclasses.replace(base, features=synthetic.lagged_f0, name="lagged")
+    assert ml_lab.changes(base, shrunk) == {"params.alpha": (1.0, 0.5)}
+    assert ml_lab.changes(base, base.named("other")) == {}
+    both = ml_lab.merge(base, shrunk, scaled, lagged)
+    assert both.name == "shrunk+scaled+lagged"
+    assert ml_lab.changes(base, both) == {
+        "features": (None, "tests.synthetic:lagged_f0"),
+        "params.alpha": (1.0, 0.5),
+        "postprocess": (None, "tests.synthetic:scale"),
+        "postprocess_config": (None, 2.0),
+    }
+    by_hand = dataclasses.replace(
+        base.with_params(alpha=0.5),
+        postprocess=synthetic.scale,
+        postprocess_config=2.0,
+        features=synthetic.lagged_f0,
+    )
+    assert both.id == by_hand.id
+    assert ml_lab.merge(base, shrunk, shrunk.named("again")).id == shrunk.id
+    assert ml_lab.merge(base, base.named("same"), name="kept").id == base.id
+    other = dataclasses.replace(base, features=synthetic.lagged_f1_as_f0, name="other")
+    stacked = ml_lab.merge(base, lagged, other)
+    assert stacked.features == (synthetic.lagged_f0, synthetic.lagged_f1_as_f0)
+    on_top = dataclasses.replace(
+        lagged, features=(synthetic.lagged_f0, synthetic.lagged_f1_as_f0), name="on_top"
+    )
+    assert ml_lab.merge(lagged, on_top, lagged.with_params(alpha=0.5)).features == (
+        synthetic.lagged_f0,
+        synthetic.lagged_f1_as_f0,
+    )
+    with pytest.raises(
+        Refused,
+        match=r"shrunk and strong both change params.alpha, to 0.5 and 4.0; they are "
+        "two levels of one factor",
+    ):
+        ml_lab.merge(base, shrunk, base.with_params(alpha=4.0).named("strong"))
+    swapped = dataclasses.replace(lagged, features=synthetic.lagged_f1_as_f0)
+    with pytest.raises(Refused, match="both change features"):
+        ml_lab.merge(lagged, on_top, swapped.named("swapped"))
+    with pytest.raises(Refused, match="merge needs at least one variant"):
+        ml_lab.merge(base)
+
+
+def test_pipeline_field_lists_each_declared_field_of_a_pipeline(ledger, evaluation):
+    base = synthetic.ridge(3)
+    shrunk = base.with_params(alpha=0.5).named("shrunk")
+    blend = ml_lab.mean_blend(base, shrunk, name="pair")
+    _run(ledger, evaluation, base, shrunk, blend)
+    listed = ledger.sql("SELECT pipeline, field, value FROM pipeline_field")
+    for pipeline in (base, shrunk, blend):
+        own = {r["field"]: r["value"] for r in listed if r["pipeline"] == pipeline.id}
+        assert own == ml_lab.pipeline_fields(pipeline)
+    fields = ml_lab.pipeline_fields(blend)
+    assert fields["members[1].params.alpha"] == 0.5
+    assert fields["predict"] == "ml_lab.experiment:mean_predict" and "fit" not in fields
+    effect = ledger.sql(
+        "SELECT f.value, h.delta_mean FROM head_to_head h "
+        "JOIN pipeline_field f ON f.pipeline = h.pipeline "
+        "WHERE h.reference = ? AND h.metric = 'pnl' AND f.field = 'params.alpha'",
+        (base.id,),
+    )
+    assert [r["value"] for r in effect] == [0.5]
 
 
 def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluation):

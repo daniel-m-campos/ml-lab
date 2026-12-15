@@ -11,7 +11,10 @@ from ml_lab.experiment import (
     Fitted,
     Pipeline,
     Scorer,
+    changes,
     mean_blend,
+    merge,
+    pipeline_fields,
     rank_blend,
 )
 from ml_lab.ledger import Ledger, note
@@ -35,6 +38,10 @@ __all__ = [
     "inner_split",
     "mean_blend",
     "rank_blend",
+    # combining variants of one pipeline
+    "merge",
+    "changes",
+    "pipeline_fields",
     # reading the log back
     "load",
     "predictions",

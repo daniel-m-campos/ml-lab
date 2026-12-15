@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -385,6 +386,83 @@ def mean_predict(
     return np.mean(np.stack(members, axis=0), axis=0)
 
 
+def pipeline_fields(pipeline: Pipeline) -> dict[str, Any]:
+    """A pipeline's declaration as flat fields, named as the ``pipeline_field`` view
+    names them: ``fit`` holds a function's dotted path, ``params.alpha`` a params
+    field, ``features[1]`` the second features function, ``members[0].fit`` a
+    member's. A field at its default is absent, as it is from the id.
+
+    Examples
+    --------
+    >>> pipeline_fields(ridge)["params.alpha"]  # doctest: +SKIP
+    0.5
+    """
+    flat: dict[str, Any] = {}
+    _flatten(identity.canonical(pipeline), "", flat)
+    flat.pop("__type__", None)
+    return flat
+
+
+def changes(base: Pipeline, variant: Pipeline) -> dict[str, tuple[Any, Any]]:
+    """What ``variant`` declares differently from ``base``: per field of
+    ``pipeline_fields``, the base's value and the variant's, None where a side
+    leaves the field at its default or does not have it. Two pipelines with the
+    same id have no changes.
+    """
+    before, after = pipeline_fields(base), pipeline_fields(variant)
+    return {
+        field: (before.get(field), after.get(field))
+        for field in sorted(before.keys() | after.keys())
+        if before.get(field) != after.get(field)
+    }
+
+
+def merge(base: Pipeline, *variants: Pipeline, name: str = "") -> Pipeline:
+    """One pipeline holding every variant's changes to ``base``.
+
+    A variant is ``base`` with something replaced: a params field, a function, an
+    added features function. ``merge`` applies each variant's changes to ``base``,
+    field by field inside a params or config dataclass of the base's class, so two
+    variants that move different fields combine. Features functions a variant
+    appended to the base's are appended in variant order, since column order is part
+    of a fit's identity. Two variants that change one field to different values are
+    two levels of one factor and are refused, naming both.
+
+    Parameters
+    ----------
+    base : Pipeline
+        The pipeline every variant was made from.
+    *variants : Pipeline
+        Variants of ``base``.
+    name : str, optional
+        The merged pipeline's label; the variants' names joined by ``+`` when not
+        given.
+
+    Returns
+    -------
+    Pipeline
+        ``base`` with every variant's changes; ``base`` itself, renamed, when no
+        variant changes anything.
+
+    Raises
+    ------
+    Refused
+        When no variant is given, or two variants change one field differently.
+
+    Examples
+    --------
+    >>> both = merge(ridge, ridge.with_params(alpha=0.5), clipped)  # doctest: +SKIP
+    >>> sorted(changes(ridge, both))  # doctest: +SKIP
+    ['params.alpha', 'postprocess', 'postprocess_config.at']
+    """
+    if not variants:
+        raise Refused("merge needs at least one variant of the base pipeline")
+    labelled = [(v.name or v.id, v) for v in variants]
+    merged = _merged(base, labelled, "")
+    label = name or "+".join(who for who, _ in labelled)
+    return dataclasses.replace(merged, name=label)
+
+
 @dataclasses.dataclass(frozen=True)
 class Fitted:
     """What ``fit`` returns when it has facts to record beside the model.
@@ -453,3 +531,78 @@ def _one_column(values: Any, member: int) -> np.ndarray:
             f"{array.shape[1:]} columns"
         )
     return array
+
+
+def _flatten(value: Any, path: str, flat: dict[str, Any]):
+    """Write the leaves of a canonical declaration into ``flat`` under dotted paths,
+    a function under the path of the slot that holds it.
+    """
+    if isinstance(value, dict) and set(value) == {"__function__"}:
+        flat[path] = value["__function__"]
+    elif isinstance(value, dict):
+        for key, held in value.items():
+            _flatten(held, f"{path}.{key}" if path else key, flat)
+    elif isinstance(value, list):
+        for index, held in enumerate(value):
+            _flatten(held, f"{path}[{index}]", flat)
+    elif value is not None:
+        flat[path] = value
+
+
+def _merged(base: Any, variants: list[tuple[str, Any]], path: str) -> Any:
+    """``base`` with the variants' changes at ``path``, recursing into a dataclass
+    every changed variant shares with it.
+    """
+    changed = [(who, v) for who, v in variants if not _same(v, base)]
+    if not changed:
+        return base
+    shared = dataclasses.is_dataclass(base) and not isinstance(base, type)
+    if shared and all(type(v) is type(base) for _, v in changed):
+        fields = {
+            f.name: _merged(
+                getattr(base, f.name),
+                [(who, getattr(v, f.name)) for who, v in changed],
+                f"{path}.{f.name}" if path else f.name,
+            )
+            for f in dataclasses.fields(base)
+            if f.init and not f.metadata.get("label")
+        }
+        return dataclasses.replace(cast(Any, base), **fields)
+    if path == "features":
+        appended = _appended(base, changed)
+        if appended is not None:
+            return appended
+    (who, value), *rest = changed
+    for other, held in rest:
+        if not _same(held, value):
+            raise Refused(
+                f"{who} and {other} both change {path}, to "
+                f"{json.dumps(identity.canonical(value))} and "
+                f"{json.dumps(identity.canonical(held))}; they are two levels of "
+                "one factor, so merge one of them"
+            )
+    return value
+
+
+def _appended(base: Any, changed: list[tuple[str, Any]]) -> Any:
+    """The base's features functions followed by those each variant appended, in
+    variant order and once each; None when a variant did anything but append.
+    """
+    kept = _functions(base)
+    added: list[Callable] = []
+    for _, value in changed:
+        own = _functions(value)
+        if own[: len(kept)] != kept:
+            return None
+        added += [f for f in own[len(kept) :] if f not in added]
+    return (*kept, *added)
+
+
+def _functions(features: Any) -> tuple[Callable, ...]:
+    if features is None:
+        return ()
+    return features if isinstance(features, tuple) else (features,)
+
+
+def _same(a: Any, b: Any) -> bool:
+    return identity.content_hash(a) == identity.content_hash(b)
