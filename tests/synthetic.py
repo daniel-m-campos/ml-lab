@@ -110,6 +110,11 @@ def lagged_f0(dataset: Dataset) -> dict[str, np.ndarray]:
     return {"f0_lag": np.concatenate([[np.nan], dataset.columns["f0"][:-1]])}
 
 
+def doubled_f0(dataset: Dataset) -> dict[str, np.ndarray]:
+    """Twice f0: row-wise and finite on every row."""
+    return {"f0_lag": 2.0 * dataset.columns["f0"]}
+
+
 def next_f0(dataset: Dataset) -> dict[str, np.ndarray]:
     """Tomorrow's f0: reads past the row, so the probe refuses it."""
     return {"f0_lag": np.roll(dataset.columns["f0"], -1)}
