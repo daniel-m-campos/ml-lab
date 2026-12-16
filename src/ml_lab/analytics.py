@@ -12,6 +12,9 @@ spread of the metric's difference, which is the only paired read at one fold.
 ``predictions`` reads what a score scored, for a plot or an analysis outside a scorer.
 ``smallest_detectable`` says how small a true difference a count of folds would
 have shown, so a difference with no t is read against what the design could see.
+``leave_one_out`` reads what each change adds to a merged pipeline as an interval
+against a noise floor, so a change is kept, dropped or left undecided on more than
+one number.
 
 Examples
 --------
@@ -25,6 +28,13 @@ Examples
 2.6
 >>> round(smallest_detectable(delta_std=0.0001, n_folds=5), 6)
 0.000166
+>>> without = {"lookup": no_lookup.id, "digits": no_digits.id}  # doctest: +SKIP
+>>> for c in leave_one_out(  # doctest: +SKIP
+...     ledger, evaluation, "auc", full.id, without, floor=8e-5
+... ):
+...     print(c.change, c.verdict)
+lookup keep
+digits undecided
 >>> predictions(ledger, evaluation, pipeline).ranges  # doctest: +SKIP
 ((800, 1000), (1000, 1200))
 """
@@ -33,7 +43,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -46,6 +56,7 @@ RESAMPLES = 1000
 SEED = 0
 ALPHA = 0.05
 POWER = 0.8
+KEEP, DROP, UNDECIDED = "keep", "drop", "undecided"
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(64)
 
 
@@ -337,11 +348,7 @@ def paired_sets(
     a = np.array([np.mean([values[p][f] for p in pipelines]) for f in folds])
     b = np.array([np.mean([values[p][f] for p in references]) for f in folds])
     d = a - b
-    direction = ledger.sql(
-        "SELECT direction FROM score_fold s JOIN score_latest l ON l.score = s.score "
-        "WHERE l.evaluation = ? AND s.metric = ? ORDER BY l.seq DESC LIMIT 1",
-        (evaluation, metric),
-    )[0]["direction"]
+    direction = _direction(ledger, evaluation, metric)
     wins = None
     if direction in ("max", "min"):
         wins = int(((d > 0) if direction == "max" else (d < 0)).sum())
@@ -399,6 +406,119 @@ def smallest_detectable(
     df = n_folds - 1
     reach = _t_quantile(1 - alpha / 2, df) + _t_quantile(power, df)
     return reach * delta_std / math.sqrt(n_folds)
+
+
+@dataclasses.dataclass(frozen=True)
+class Contribution:
+    """What one change adds to a merged pipeline, read by leaving it out.
+
+    Attributes
+    ----------
+    change : str
+        The name the caller gave the change.
+    pipeline : str
+        The id of the merge without it.
+    n_folds : int
+        The folds paired.
+    delta_mean : float
+        The mean over folds of the full pipeline's metric against the metric without
+        the change, signed by the metric's direction so that positive means the
+        change helps.
+    delta_std : float
+        The sample standard deviation of those fold differences.
+    low, high : float
+        The ``1 - alpha`` interval of ``delta_mean`` on the fold-paired t.
+    verdict : str
+        ``"drop"`` when the whole interval is under the floor, ``"keep"`` when it is
+        above zero and reaches the floor, else ``"undecided"``.
+    """
+
+    change: str
+    pipeline: str
+    n_folds: int
+    delta_mean: float
+    delta_std: float
+    low: float
+    high: float
+    verdict: str
+
+
+def leave_one_out(
+    ledger: Ledger,
+    evaluation: str,
+    metric: str,
+    full: str,
+    without: Mapping[str, str],
+    floor: float,
+    alpha: float = ALPHA,
+) -> tuple[Contribution, ...]:
+    """Read each change's contribution to a merged pipeline as an interval.
+
+    ``full`` is the merge of every change and ``without`` names, per change, the
+    merge that leaves it out, all scored under one evaluation. A contribution is the
+    fold-paired difference between the two, with its ``1 - alpha`` interval on
+    Student's t. ``floor`` is the smallest contribution worth a component: the noise
+    floor a seed set measured. The verdict reads the interval, not its centre: a
+    change whose whole interval is under the floor is dropped, since nothing it could
+    plausibly add is worth having; one whose interval is above zero and reaches the
+    floor is kept; any other is undecided, which more folds or seeds can settle.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger holding the scores.
+    evaluation : str
+        The evaluation id every pipeline was scored under.
+    metric : str
+        The metric name, as the scorer's ``metrics`` returns it; it needs a direction.
+    full : str
+        The pipeline id of the merge of every change.
+    without : Mapping[str, str]
+        Per change, by any name, the pipeline id of the merge without it.
+    floor : float
+        The smallest contribution worth keeping, in the metric's units.
+    alpha : float, optional
+        One minus the interval's level.
+
+    Returns
+    -------
+    tuple[Contribution, ...]
+        One per change, in the order of ``without``.
+
+    Raises
+    ------
+    Refused
+        When ``without`` is empty, ``floor`` is negative, ``alpha`` is not strictly
+        between 0 and 1, a pipeline has no latest score under the evaluation, the
+        scores do not share one set of folds, there is one fold, or the metric has
+        no direction.
+    """
+    _refuse_level(alpha=alpha)
+    if not without or floor < 0:
+        raise Refused(
+            f"leave_one_out read {len(without)} change(s) against floor={floor}; "
+            "name at least one merge that leaves a change out, and a floor of 0 or more"
+        )
+    values = _fold_values(ledger, evaluation, metric, [full, *without.values()])
+    folds = sorted(values[full])
+    sign = {"max": 1.0, "min": -1.0}.get(_direction(ledger, evaluation, metric) or "")
+    if sign is None or len(folds) < 2:
+        raise Refused(
+            f"{metric} over {len(folds)} fold(s): an interval on the fold-paired t "
+            "needs a metric with a direction and at least two folds; at one fold "
+            "read paired_metric"
+        )
+    reach = _t_quantile(1 - alpha / 2, len(folds) - 1) / math.sqrt(len(folds))
+    read = []
+    for change, pipeline in without.items():
+        d = sign * np.array([values[full][f] - values[pipeline][f] for f in folds])
+        mean, std = float(d.mean()), float(d.std(ddof=1))
+        low, high = mean - reach * std, mean + reach * std
+        verdict = DROP if high < floor else KEEP if low > 0 else UNDECIDED
+        read.append(
+            Contribution(change, pipeline, len(folds), mean, std, low, high, verdict)
+        )
+    return tuple(read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -485,6 +605,16 @@ def predictions(ledger: Ledger, evaluation: str, pipeline: str) -> Predictions:
 
 
 # Private Functions ====================================================================
+
+
+def _direction(ledger: Ledger, evaluation: str, metric: str) -> str | None:
+    """The direction of a metric under an evaluation, as its newest score has it."""
+    rows = ledger.sql(
+        "SELECT direction FROM score_fold s JOIN score_latest l ON l.score = s.score "
+        "WHERE l.evaluation = ? AND s.metric = ? ORDER BY l.seq DESC LIMIT 1",
+        (evaluation, metric),
+    )
+    return rows[0]["direction"]
 
 
 def _refuse_level(**levels: float):
