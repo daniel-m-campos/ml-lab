@@ -512,6 +512,8 @@ def test_the_package_exports_what_a_project_imports():
         "Scorer",
         "Segments",
         "changes",
+        "effects",
+        "factorial",
         "inner_split",
         "leave_one_out",
         "load",
@@ -3381,6 +3383,146 @@ def test_merge_applies_every_variants_changes_to_the_base():
         r"both change params.columns, to .*; they are two levels of one factor",
         str(refused.value),
     )
+
+
+def _factors() -> tuple[Pipeline, Pipeline, Pipeline, Pipeline]:
+    base = synthetic.ridge(3)
+    shrunk = base.with_params(alpha=50.0).named("shrunk")
+    slow = base.with_params(train_window_months=6).named("slow")
+    scaled = dataclasses.replace(
+        base, postprocess=synthetic.scale, postprocess_config=2.0, name="scaled"
+    )
+    return base, shrunk, slow, scaled
+
+
+def test_factorial_lays_out_every_combination_of_the_variants():
+    base, shrunk, slow, scaled = _factors()
+    full = ml_lab.factorial(base, shrunk, slow, scaled)
+    assert list(full) == [
+        (),
+        ("shrunk",),
+        ("slow",),
+        ("scaled",),
+        ("shrunk", "slow"),
+        ("shrunk", "scaled"),
+        ("slow", "scaled"),
+        ("shrunk", "slow", "scaled"),
+    ]
+    assert full[()] is base and full["slow",] is slow
+    assert full["shrunk", "scaled"].id == ml_lab.merge(base, shrunk, scaled).id
+    assert full["shrunk", "scaled"].name == "shrunk+scaled"
+    assert len({p.id for p in full.values()}) == 8
+    half = ml_lab.factorial(base, shrunk, slow, scaled, half=True)
+    assert list(half) == [
+        ("shrunk",),
+        ("slow",),
+        ("scaled",),
+        ("shrunk", "slow", "scaled"),
+    ]
+    wide = base.with_params(columns=(*synthetic.FEATURES, "a")).named("wide")
+    four = ml_lab.factorial(base, shrunk, slow, scaled, wide, half=True)
+    assert len(four) == 8 and () in four and all(len(on) % 2 == 0 for on in four)
+    with pytest.raises(Refused, match="needs at least 2 variants"):
+        ml_lab.factorial(base, shrunk)
+    with pytest.raises(Refused, match="needs at least 3 variants"):
+        ml_lab.factorial(base, shrunk, slow, half=True)
+    with pytest.raises(Refused, match="each under its own name"):
+        ml_lab.factorial(base, shrunk, slow.named("shrunk"))
+    with pytest.raises(Refused, match="each under its own name"):
+        ml_lab.factorial(base, shrunk, slow.named(""))
+    with pytest.raises(Refused, match="two levels of one factor"):
+        ml_lab.factorial(base, shrunk, base.with_params(alpha=4.0).named("strong"))
+
+
+def test_effects_reads_main_effects_and_interactions_fold_by_fold(ledger, evaluation):
+    base, shrunk, slow, scaled = _factors()
+    full = ml_lab.factorial(base, shrunk, slow, scaled)
+    _run(ledger, evaluation, *full.values())
+
+    def folds(pipeline: Pipeline) -> np.ndarray:
+        rows = ledger.sql(
+            "SELECT s.value FROM score_fold s JOIN score_latest l ON l.score = s.score"
+            " WHERE l.pipeline = ? AND s.metric = 'pnl' ORDER BY s.fold",
+            (pipeline.id,),
+        )
+        return np.array([r["value"] for r in rows])
+
+    y = {on: folds(pipeline) for on, pipeline in full.items()}
+    read = ml_lab.effects(ledger, evaluation.id, "pnl", full)
+    assert [e.factors for e in read] == [
+        ("shrunk",),
+        ("slow",),
+        ("scaled",),
+        ("shrunk", "slow"),
+        ("shrunk", "scaled"),
+        ("slow", "scaled"),
+    ]
+    assert all(e.aliases == () for e in read)
+    by = {e.factors: e for e in read}
+    on = np.mean([v for k, v in y.items() if "shrunk" in k], axis=0)
+    off = np.mean([v for k, v in y.items() if "shrunk" not in k], axis=0)
+    main = by["shrunk",]
+    assert main.n_folds == len(on) > 1 and np.isclose(main.effect, (on - off).mean())
+    assert main.std is not None and main.se is not None and main.t is not None
+    assert np.isclose(main.std, (on - off).std(ddof=1))
+    assert np.isclose(main.se, main.std / np.sqrt(main.n_folds))
+    assert np.isclose(main.t, main.effect / main.se)
+    with_slow = np.mean(
+        [
+            y[k] - y[tuple(n for n in k if n != "shrunk")]
+            for k in y
+            if "shrunk" in k and "slow" in k
+        ],
+        axis=0,
+    )
+    without_slow = np.mean(
+        [
+            y[k] - y[tuple(n for n in k if n != "shrunk")]
+            for k in y
+            if "shrunk" in k and "slow" not in k
+        ],
+        axis=0,
+    )
+    pair = by["shrunk", "slow"]
+    assert np.isclose(pair.effect, ((with_slow - without_slow) / 2).mean())
+
+    two = ml_lab.factorial(base, shrunk, slow)
+    small = {e.factors: e for e in ml_lab.effects(ledger, evaluation.id, "pnl", two)}
+    alone = (y["shrunk",] - y[()] + y["shrunk", "slow"] - y["slow",]) / 2
+    assert np.isclose(small["shrunk",].effect, alone.mean())
+    apart = (y["shrunk", "slow"] - y["slow",] - (y["shrunk",] - y[()])) / 2
+    assert np.isclose(small["shrunk", "slow"].effect, apart.mean())
+
+    half = ml_lab.factorial(base, shrunk, slow, scaled, half=True)
+    fraction = ml_lab.effects(ledger, evaluation.id, "pnl", half)
+    assert [(e.factors, e.aliases) for e in fraction] == [
+        (("shrunk",), (("slow", "scaled"),)),
+        (("slow",), (("shrunk", "scaled"),)),
+        (("scaled",), (("shrunk", "slow"),)),
+    ]
+    summed = by["shrunk",].effect + by["slow", "scaled"].effect
+    assert np.isclose(fraction[0].effect, summed)
+
+    with pytest.raises(Refused, match="each on in exactly half the pipelines"):
+        ml_lab.effects(ledger, evaluation.id, "pnl", {(): base, ("shrunk",): shrunk})
+    lopsided = {k: v for k, v in full.items() if k != ()}
+    with pytest.raises(Refused, match="each on in exactly half the pipelines"):
+        ml_lab.effects(ledger, evaluation.id, "pnl", lopsided)
+    ragged = {
+        k: full[k]
+        for k in [("shrunk",), ("slow",), ("shrunk", "scaled"), ("slow", "scaled")]
+    }
+    with pytest.raises(Refused, match="neither separable from nor aliased with"):
+        ml_lab.effects(ledger, evaluation.id, "pnl", ragged)
+    unscored = ml_lab.factorial(
+        base, shrunk, base.with_params(train_window_months=9).named("idle")
+    )
+    with pytest.raises(Refused, match="no latest score"):
+        ml_lab.effects(ledger, evaluation.id, "pnl", unscored)
+    holdout = dataclasses.replace(evaluation, split=splits.Holdout(0.7), name="one")
+    _run(ledger, holdout, *two.values())
+    single = ml_lab.effects(ledger, holdout.id, "pnl", two)
+    assert all(e.n_folds == 1 and e.std is None and e.t is None for e in single)
 
 
 def test_pipeline_field_lists_each_declared_field_of_a_pipeline(ledger, evaluation):
