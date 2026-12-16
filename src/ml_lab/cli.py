@@ -312,14 +312,23 @@ def _summary(
 
 def _val_reads(ledger: Ledger, evaluation: Evaluation) -> str:
     """How many pipelines the val evaluation has scored, so a reader sees how
-    often the val range has been read.
+    often the val range has been read, and past one comparison the alpha that
+    shares 0.05 between them (Bonferroni), one pipeline being the reference.
     """
     (row,) = ledger.sql(
         "SELECT COUNT(DISTINCT pipeline) AS n FROM event_score WHERE evaluation = ?",
         (evaluation.id,),
     )
     plural = "" if row["n"] == 1 else "s"
-    return f"  val range: {row['n']} pipeline{plural} scored on it so far"
+    line = f"  val range: {row['n']} pipeline{plural} scored on it so far"
+    comparisons = row["n"] - 1
+    if comparisons > 1:
+        line += (
+            f", so {comparisons} comparisons against a reference: read each "
+            f"interval at alpha={analytics.ALPHA / comparisons:.3g} "
+            f"({analytics.ALPHA} / {comparisons})"
+        )
+    return line
 
 
 def _fact_ranges(facts: list[str | None]) -> str:
