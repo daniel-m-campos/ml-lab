@@ -37,6 +37,7 @@ import pytest
 
 import ml_lab
 from ml_lab import (
+    analytics,
     cli,
     dates,
     declarations,
@@ -523,6 +524,7 @@ def test_the_package_exports_what_a_project_imports():
         "predictions",
         "rank_blend",
         "record",
+        "smallest_detectable",
     ]
     assert ml_lab.record is record and ml_lab.Fold is splits.Fold
 
@@ -782,7 +784,18 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
         r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; "
         r"delta [+-]\S+ ±\S+, t [+-]\S+, wins "
     )
-    assert re.search(line + r"\d+/\d+ vs ridge_1m; score \w+$", out, re.M), out
+    found = re.search(
+        line + r"\d+/(\d+) vs ridge_1m, smallest detectable (\S+); score \w+$",
+        out,
+        re.M,
+    )
+    assert found, out
+    (pair,) = ledger.sql(
+        "SELECT delta_std, n_folds FROM head_to_head WHERE name = 'ridge_3m' "
+        "AND reference_name = 'ridge_1m' AND metric = 'pnl'"
+    )
+    reach = ml_lab.smallest_detectable(pair["delta_std"], pair["n_folds"])
+    assert int(found[1]) == pair["n_folds"] and found[2] == f"{reach:.5g}"
     assert cli.main(args) == 0
     assert re.search(
         r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; score \w+$",
@@ -3404,6 +3417,27 @@ def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluati
 def _sharpe(series: np.ndarray) -> dict[str, float]:
     pnl = series[:, 0]
     return {"sharpe": float(pnl.mean() / pnl.std()), "pnl": float(pnl.sum())}
+
+
+def test_smallest_detectable_is_the_t_reach_of_the_folds():
+    known = {(0.975, 4): 2.7764451, (0.8, 4): 0.9409646, (0.975, 1): 12.7062047}
+    known |= {(0.995, 10): 3.1692727, (0.975, 1000): 1.9623391, (0.5, 3): 0.0}
+    for (p, df), t in known.items():
+        assert np.isclose(analytics._t_quantile(p, df), t, atol=1e-6), (p, df)
+        assert np.isclose(analytics._t_quantile(1 - p, df), -t, atol=1e-6), (p, df)
+    five = ml_lab.smallest_detectable(1.0, 5)
+    assert np.isclose(five, (2.7764451 + 0.9409646) / np.sqrt(5))
+    assert ml_lab.smallest_detectable(2.0, 5) == 2 * five
+    assert ml_lab.smallest_detectable(1.0, 5, power=0.5) < five
+    assert ml_lab.smallest_detectable(1.0, 5, alpha=0.01) > five
+    assert ml_lab.smallest_detectable(1.0, 20) < five
+    assert ml_lab.smallest_detectable(0.0, 5) == 0
+    with pytest.raises(Refused, match="needs at least two folds"):
+        ml_lab.smallest_detectable(1.0, 1)
+    with pytest.raises(Refused, match="alpha=0 is not strictly between 0 and 1"):
+        ml_lab.smallest_detectable(1.0, 5, alpha=0)
+    with pytest.raises(Refused, match="power=1.0 is not strictly between"):
+        ml_lab.smallest_detectable(1.0, 5, power=1.0)
 
 
 def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation):

@@ -10,6 +10,8 @@ metric that does not add over rows (an AUC, a correlation, a Sharpe) has no row
 differences to sum: ``paired_metric`` resamples the two series together and reads the
 spread of the metric's difference, which is the only paired read at one fold.
 ``predictions`` reads what a score scored, for a plot or an analysis outside a scorer.
+``smallest_detectable`` says how small a true difference a count of folds would
+have shown, so a difference with no t is read against what the design could see.
 
 Examples
 --------
@@ -21,6 +23,8 @@ Examples
 >>> read = paired_metric(ledger, score_a, score_b, metrics, "auc")  # doctest: +SKIP
 >>> read.delta / read.se  # doctest: +SKIP
 2.6
+>>> round(smallest_detectable(delta_std=0.0001, n_folds=5), 6)
+0.000166
 >>> predictions(ledger, evaluation, pipeline).ranges  # doctest: +SKIP
 ((800, 1000), (1000, 1200))
 """
@@ -28,6 +32,7 @@ Examples
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -39,6 +44,9 @@ from ml_lab.ledger import Event, Ledger, Refused
 
 RESAMPLES = 1000
 SEED = 0
+ALPHA = 0.05
+POWER = 0.8
+_NODES, _WEIGHTS = np.polynomial.legendre.leggauss(64)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -342,6 +350,57 @@ def paired_sets(
     return SetPaired(len(d), float(d.mean()), std, t, wins, tuple(map(float, d)))
 
 
+def smallest_detectable(
+    delta_std: float, n_folds: int, alpha: float = ALPHA, power: float = POWER
+) -> float:
+    """The smallest true paired difference a count of folds would detect.
+
+    ``(t(1 - alpha / 2) + t(power)) * delta_std / sqrt(n_folds)``, both quantiles of
+    Student's t on ``n_folds - 1`` degrees of freedom. A true difference of this size
+    clears a two-sided fold-paired t test at ``alpha`` in about ``power`` of repeats;
+    a smaller one mostly does not, so a small delta with a small t says the folds
+    could not have shown it, not that it is absent. At five folds and the defaults it
+    is ``1.66 * delta_std``.
+
+    Parameters
+    ----------
+    delta_std : float
+        The sample standard deviation of the paired fold differences:
+        ``head_to_head.delta_std``.
+    n_folds : int
+        The folds paired.
+    alpha : float, optional
+        The two-sided significance level of the test.
+    power : float, optional
+        The chance of detecting a true difference of the returned size.
+
+    Returns
+    -------
+    float
+        The difference, in the metric's units and without a sign.
+
+    Raises
+    ------
+    Refused
+        When ``n_folds`` is below 2, ``delta_std`` is negative, or ``alpha`` or
+        ``power`` is not strictly between 0 and 1.
+
+    Examples
+    --------
+    >>> round(smallest_detectable(delta_std=0.0001, n_folds=5), 6)
+    0.000166
+    """
+    _refuse_level(alpha=alpha, power=power)
+    if n_folds < 2 or delta_std < 0:
+        raise Refused(
+            f"delta_std={delta_std} over n_folds={n_folds}: a spread is not negative "
+            "and needs at least two folds; at one fold read paired_metric's se"
+        )
+    df = n_folds - 1
+    reach = _t_quantile(1 - alpha / 2, df) + _t_quantile(power, df)
+    return reach * delta_std / math.sqrt(n_folds)
+
+
 @dataclasses.dataclass(frozen=True)
 class Predictions:
     """A pipeline's scored test predictions under an evaluation, in fold order.
@@ -426,6 +485,39 @@ def predictions(ledger: Ledger, evaluation: str, pipeline: str) -> Predictions:
 
 
 # Private Functions ====================================================================
+
+
+def _refuse_level(**levels: float):
+    """Refuse a probability that is not strictly between 0 and 1."""
+    for name, value in levels.items():
+        if not 0 < value < 1:
+            raise Refused(f"{name}={value} is not strictly between 0 and 1")
+
+
+def _t_quantile(p: float, df: int) -> float:
+    """The ``p`` quantile of Student's t on ``df`` degrees of freedom.
+
+    With ``t = sqrt(df) * tan(angle)`` the density's integral from 0 is a constant
+    times the integral of ``cos(angle) ** (df - 1)``, smooth over a bounded range, so
+    Gauss-Legendre reads it and a bisection on the angle inverts it.
+    """
+    if p < 0.5:
+        return -_t_quantile(1 - p, df)
+    scale = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2))
+    scale /= math.sqrt(math.pi)
+
+    def above_half(angle: float) -> float:
+        at = angle / 2 * (_NODES + 1)
+        return scale * angle / 2 * float(_WEIGHTS @ np.cos(at) ** (df - 1))
+
+    lo, hi = 0.0, math.pi / 2
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if above_half(mid) < p - 0.5:
+            lo = mid
+        else:
+            hi = mid
+    return math.sqrt(df) * math.tan((lo + hi) / 2)
 
 
 def _series(ledger: Ledger, score: str, column: str) -> tuple[np.ndarray, list[int]]:
