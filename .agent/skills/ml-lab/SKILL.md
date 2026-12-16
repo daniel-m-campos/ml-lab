@@ -18,6 +18,7 @@ ml-lab records experimentation on a frozen dataset: `lab ingest` freezes rows, `
 ## The shape of a study
 
 - One directory per study, a Python package: `dataset.py` (the ingest), `experiment.py` (the pipelines and the cross-validation evaluation on the train rows), `test.py` (the test evaluation, in its own module because a module's evaluations all run on every `lab run`), and `NOTES.md`. Work only inside the study you were given; sibling studies belong to other agents.
+- Randomize at ingest. A fold scores one contiguous range of the row order, so the order decides what a fold is. When the rows have no order of their own (a tabular file, not a time series), `dataset.py` shuffles the labelled rows once under a fixed seed before `record` and puts the seed in the recipe's `params`: the blocks of `BlockedKFold` are then random samples, a pattern in the file's order cannot line up with a fold, and a `val_from` cut after the shuffle makes the val range a random sample too. Rows with a clock or with groups keep their order; there the contiguous block is the honest split, and shuffling would leak the future into the train rows.
 - Commands, run from the directory that holds the study packages:
 
 ```
