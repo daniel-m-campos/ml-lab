@@ -159,11 +159,14 @@ class MetricPaired:
     se : float
         The standard deviation of that difference over the resamples.
     low, high : float
-        Its 2.5th and 97.5th percentiles over the resamples.
+        Its ``alpha / 2`` and ``1 - alpha / 2`` quantiles over the resamples: the
+        2.5th and 97.5th percentiles at the default.
     fold_deltas : tuple[float, ...]
         The per-fold differences on the stored series, in fold order.
     resamples : int
         The resamples drawn.
+    alpha : float
+        One minus the level of the interval.
     """
 
     n: int
@@ -174,6 +177,7 @@ class MetricPaired:
     high: float
     fold_deltas: tuple[float, ...]
     resamples: int
+    alpha: float = ALPHA
 
 
 def paired_metric(
@@ -184,6 +188,7 @@ def paired_metric(
     metric: str,
     block_rows: int = 1,
     resamples: int = RESAMPLES,
+    alpha: float = ALPHA,
 ) -> MetricPaired:
     """A paired bootstrap of one metric over two scores' stored series.
 
@@ -211,6 +216,11 @@ def paired_metric(
         blocks, for a series whose rows depend on their neighbours.
     resamples : int, optional
         How many resamples to draw.
+    alpha : float, optional
+        One minus the interval's level. Several comparisons on one val range share
+        0.05 between them: pass the alpha ``lab run`` prints after a val run. Each
+        tail holds ``resamples * alpha / 2`` draws, so raise ``resamples`` as
+        ``alpha`` shrinks.
 
     Returns
     -------
@@ -221,13 +231,20 @@ def paired_metric(
     ------
     Refused
         When ``paired`` would refuse the two scores, ``metrics`` does not return
-        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, or the metric
-        is not finite on the stored series or on a resample.
+        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, ``alpha`` is
+        not strictly between 0 and 1 or leaves a tail of less than one draw, or the
+        metric is not finite on the stored series or on a resample.
     """
     if block_rows < 1 or resamples < 2:
         raise Refused(
             f"block_rows={block_rows} and resamples={resamples}: a block holds at "
             "least one row and a spread needs at least two resamples"
+        )
+    _refuse_level(alpha=alpha)
+    if resamples * alpha / 2 < 1:
+        raise Refused(
+            f"alpha={alpha} over resamples={resamples} leaves each tail less than "
+            f"one draw; pass resamples of at least {math.ceil(2 / alpha)}"
         )
     (a, rows_a), (b, _) = (_table(ledger, s) for s in (score_a, score_b))
     _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
@@ -263,7 +280,7 @@ def paired_metric(
             for _ in range(resamples)
         ]
     )
-    low, high = np.percentile(draws, [2.5, 97.5])
+    low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2])
     return MetricPaired(
         len(a),
         len(folds),
@@ -273,6 +290,7 @@ def paired_metric(
         float(high),
         stored,
         resamples,
+        alpha,
     )
 
 

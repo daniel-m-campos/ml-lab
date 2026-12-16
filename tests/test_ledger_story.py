@@ -2590,9 +2590,25 @@ def test_lab_run_refuses_an_unplanned_val_score_and_counts_the_planned(
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert "  val range: 1 pipeline scored on it so far" in out
+    assert "comparisons" not in out
     assert re.search(
         r"^  pnl ridge_1m: \S+ over 1 fold, fit \S+ s; score \w+$", out, re.M
     )
+    more = [synthetic.ridge(3), synthetic.ridge(6)]
+    _run(ledger, before, *more)
+    ml_lab.note(ledger, "two more", tag="plan", about=[p.id for p in more])
+    three = scratch / "val_three.py"
+    three.write_text(
+        module.read_text().replace(
+            "[synthetic.ridge(1)]",
+            "[synthetic.ridge(1), synthetic.ridge(3), synthetic.ridge(6)]",
+        )
+    )
+    assert cli.main([*args[:-1], str(three)]) == 0
+    assert (
+        "  val range: 3 pipelines scored on it so far, so 2 comparisons against a "
+        "reference: read each interval at alpha=0.025 (0.05 / 2)\n"
+    ) in capsys.readouterr().out
 
 
 def test_a_val_range_without_a_test_range_runs_to_the_end(ledger):
@@ -3540,6 +3556,18 @@ def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation
         ml_lab.paired_metric(ledger, a, b, _sharpe, "auc")
     with pytest.raises(Refused, match="a spread needs at least two resamples"):
         ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=1)
+    assert ratio.alpha == 0.05
+    narrow = ml_lab.paired_metric(
+        ledger, a, b, _sharpe, "sharpe", resamples=200, alpha=0.5
+    )
+    assert narrow.alpha == 0.5 and narrow.se == ratio.se
+    assert ratio.low < narrow.low < narrow.high < ratio.high
+    with pytest.raises(Refused, match="pass resamples of at least 400"):
+        ml_lab.paired_metric(
+            ledger, a, b, _sharpe, "sharpe", resamples=200, alpha=0.005
+        )
+    with pytest.raises(Refused, match="alpha=1 is not strictly between 0 and 1"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", alpha=1)
 
 
 def test_paired_pairs_a_refit_cadence_twin_over_the_same_rows(
