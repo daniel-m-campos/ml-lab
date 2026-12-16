@@ -10,6 +10,8 @@ metric that does not add over rows (an AUC, a correlation, a Sharpe) has no row
 differences to sum: ``paired_metric`` resamples the two series together and reads the
 spread of the metric's difference, which is the only paired read at one fold.
 ``predictions`` reads what a score scored, for a plot or an analysis outside a scorer.
+``effects`` reads a factorial design's main effects and two-way interactions from
+the fold metrics of its pipelines.
 
 Examples
 --------
@@ -21,6 +23,9 @@ Examples
 >>> read = paired_metric(ledger, score_a, score_b, metrics, "auc")  # doctest: +SKIP
 >>> read.delta / read.se  # doctest: +SKIP
 2.6
+>>> design = factorial(ridge, shrunk, wide)  # doctest: +SKIP
+>>> [e.factors for e in effects(ledger, evaluation, "mse", design)]  # doctest: +SKIP
+[('shrunk',), ('wide',), ('shrunk', 'wide')]
 >>> predictions(ledger, evaluation, pipeline).ranges  # doctest: +SKIP
 ((800, 1000), (1000, 1200))
 """
@@ -28,13 +33,15 @@ Examples
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Sequence
+import itertools
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
 from ml_lab import formats
 from ml_lab.dataset import Range
+from ml_lab.experiment import Pipeline
 from ml_lab.ledger import Event, Ledger, Refused
 
 RESAMPLES = 1000
@@ -340,6 +347,130 @@ def paired_sets(
     std = float(d.std(ddof=1)) if len(d) > 1 else None
     t = float(d.mean() * np.sqrt(len(d)) / std) if std else None
     return SetPaired(len(d), float(d.mean()), std, t, wins, tuple(map(float, d)))
+
+
+@dataclasses.dataclass(frozen=True)
+class Effect:
+    """One effect of a two-level factorial design, read fold by fold.
+
+    Attributes
+    ----------
+    factors : tuple[str, ...]
+        One name for a main effect, two for an interaction.
+    effect : float
+        The mean over folds. A main effect is the metric with the factor on minus
+        the metric with it off, each averaged over the design's other settings, in
+        the metric's units and signed as ``head_to_head.delta_mean`` is. An
+        interaction is half the difference between one factor's effect with the
+        other on and with it off: zero when the two add.
+    std : float | None
+        The sample standard deviation of the per-fold effects; None at one fold.
+    se : float | None
+        ``std / sqrt(n_folds)``; None at one fold.
+    t : float | None
+        ``effect / se``; None at one fold or zero spread.
+    n_folds : int
+        The folds the design's pipelines share.
+    aliases : tuple[tuple[str, ...], ...]
+        The main effects and two-way interactions a fraction cannot tell from this
+        one; ``effect`` is their sum, signed as the design aliases them. Empty in a
+        full factorial.
+    """
+
+    factors: tuple[str, ...]
+    effect: float
+    std: float | None
+    se: float | None
+    t: float | None
+    n_folds: int
+    aliases: tuple[tuple[str, ...], ...]
+
+
+def effects(
+    ledger: Ledger,
+    evaluation: str,
+    metric: str,
+    design: Mapping[tuple[str, ...], Pipeline],
+) -> tuple[Effect, ...]:
+    """The main effects and two-way interactions of a factorial design.
+
+    ``design`` is what ``ml_lab.factorial`` returned, every pipeline of it scored
+    under the evaluation. Each effect is a contrast over the design's pipelines,
+    computed within a fold and then averaged, so its standard error is the spread
+    over folds of a paired quantity. Every pipeline enters every effect: with ``n``
+    pipelines a main effect averages ``n / 2`` paired differences, where a
+    leave-one-out reads one. In a half fraction, effects that share a contrast are
+    reported once, under the main effect or the first pair, with the rest as
+    ``aliases``.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger holding the scores.
+    evaluation : str
+        The evaluation id every pipeline was scored under.
+    metric : str
+        The metric name, as the scorer's ``metrics`` returns it.
+    design : Mapping[tuple[str, ...], Pipeline]
+        Per combination, keyed by the names of the factors switched on.
+
+    Returns
+    -------
+    tuple[Effect, ...]
+        The main effects in factor order, then the interactions not aliased with
+        an effect already listed.
+
+    Raises
+    ------
+    Refused
+        When the design has fewer than two factors, a factor is not on in exactly
+        half the pipelines, two effects are neither separable nor aliased (the
+        design is not a full factorial or a regular fraction of one), a pipeline
+        has no latest score under the evaluation, or the scores do not share one
+        set of folds.
+    """
+    runs = [tuple(key) for key in design]
+    factors = list(dict.fromkeys(name for key in sorted(runs, key=len) for name in key))
+    levels = {f: np.array([1.0 if f in key else -1.0 for key in runs]) for f in factors}
+    if len(factors) < 2 or any(column.sum() for column in levels.values()):
+        raise Refused(
+            f"the design switches {factors} over {len(runs)} pipelines; effects "
+            "needs at least two factors, each on in exactly half the pipelines, as "
+            "ml_lab.factorial lays them out"
+        )
+    terms: dict[tuple[str, ...], np.ndarray] = {(f,): levels[f] for f in factors}
+    for a, b in itertools.combinations(factors, 2):
+        terms[a, b] = levels[a] * levels[b]
+    kept: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for term, column in terms.items():
+        overlap = {other: abs(float(column @ terms[other])) for other in kept}
+        same = [other for other, dot in overlap.items() if dot == len(runs)]
+        if any(dot not in (0.0, float(len(runs))) for dot in overlap.values()) or (
+            same and len(term) == 1
+        ):
+            raise Refused(
+                f"the effect of {' and '.join(term)} is neither separable from nor "
+                "aliased with the design's other effects; effects reads a full "
+                "factorial or the half fraction ml_lab.factorial lays out"
+            )
+        if same:
+            kept[same[0]].append(term)
+        else:
+            kept[term] = []
+    ids = [design[key].id for key in design]
+    values = _fold_values(ledger, evaluation, metric, list(dict.fromkeys(ids)))
+    folds = sorted(values[ids[0]])
+    table = np.array([[values[i][f] for f in folds] for i in ids])
+    read = []
+    for term, aliases in kept.items():
+        per_fold = terms[term] @ table / (len(runs) / 2)
+        std = float(per_fold.std(ddof=1)) if len(folds) > 1 else None
+        se = std / float(np.sqrt(len(folds))) if std is not None else None
+        t = float(per_fold.mean()) / se if se else None
+        read.append(
+            Effect(term, float(per_fold.mean()), std, se, t, len(folds), tuple(aliases))
+        )
+    return tuple(read)
 
 
 @dataclasses.dataclass(frozen=True)

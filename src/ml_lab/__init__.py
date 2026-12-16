@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 
-from ml_lab.analytics import paired, paired_metric, paired_sets, predictions
+from ml_lab.analytics import effects, paired, paired_metric, paired_sets, predictions
 from ml_lab.dataset import Dataset, FitView, Range, Segments, load, record
 from ml_lab.experiment import (
     Evaluation,
@@ -12,6 +12,7 @@ from ml_lab.experiment import (
     Pipeline,
     Scorer,
     changes,
+    factorial,
     mean_blend,
     merge,
     pipeline_fields,
@@ -40,6 +41,7 @@ __all__ = [
     "rank_blend",
     # combining variants of one pipeline
     "merge",
+    "factorial",
     "changes",
     "pipeline_fields",
     # reading the log back
@@ -48,5 +50,6 @@ __all__ = [
     "paired",
     "paired_metric",
     "paired_sets",
+    "effects",
     "note",
 ]
