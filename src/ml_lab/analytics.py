@@ -10,6 +10,11 @@ metric that does not add over rows (an AUC, a correlation, a Sharpe) has no row
 differences to sum: ``paired_metric`` resamples the two series together and reads the
 spread of the metric's difference, which is the only paired read at one fold.
 ``predictions`` reads what a score scored, for a plot or an analysis outside a scorer.
+``smallest_detectable`` says how small a true difference a count of folds would
+have shown, so a difference with no t is read against what the design could see.
+``leave_one_out`` reads what each change adds to a merged pipeline as an interval
+against a noise floor, so a change is kept, dropped or left undecided on more than
+one number.
 
 Examples
 --------
@@ -21,6 +26,15 @@ Examples
 >>> read = paired_metric(ledger, score_a, score_b, metrics, "auc")  # doctest: +SKIP
 >>> read.delta / read.se  # doctest: +SKIP
 2.6
+>>> round(smallest_detectable(delta_std=0.0001, n_folds=5), 6)
+0.000166
+>>> without = {"lookup": no_lookup.id, "digits": no_digits.id}  # doctest: +SKIP
+>>> for c in leave_one_out(  # doctest: +SKIP
+...     ledger, evaluation, "auc", full.id, without, floor=8e-5
+... ):
+...     print(c.change, c.verdict)
+lookup keep
+digits undecided
 >>> predictions(ledger, evaluation, pipeline).ranges  # doctest: +SKIP
 ((800, 1000), (1000, 1200))
 """
@@ -28,7 +42,8 @@ Examples
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -39,6 +54,10 @@ from ml_lab.ledger import Event, Ledger, Refused
 
 RESAMPLES = 1000
 SEED = 0
+ALPHA = 0.05
+POWER = 0.8
+KEEP, DROP, UNDECIDED = "keep", "drop", "undecided"
+_NODES, _WEIGHTS = np.polynomial.legendre.leggauss(64)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,11 +159,14 @@ class MetricPaired:
     se : float
         The standard deviation of that difference over the resamples.
     low, high : float
-        Its 2.5th and 97.5th percentiles over the resamples.
+        Its ``alpha / 2`` and ``1 - alpha / 2`` quantiles over the resamples: the
+        2.5th and 97.5th percentiles at the default.
     fold_deltas : tuple[float, ...]
         The per-fold differences on the stored series, in fold order.
     resamples : int
         The resamples drawn.
+    alpha : float
+        One minus the level of the interval.
     """
 
     n: int
@@ -155,6 +177,7 @@ class MetricPaired:
     high: float
     fold_deltas: tuple[float, ...]
     resamples: int
+    alpha: float = ALPHA
 
 
 def paired_metric(
@@ -165,6 +188,7 @@ def paired_metric(
     metric: str,
     block_rows: int = 1,
     resamples: int = RESAMPLES,
+    alpha: float = ALPHA,
 ) -> MetricPaired:
     """A paired bootstrap of one metric over two scores' stored series.
 
@@ -192,6 +216,11 @@ def paired_metric(
         blocks, for a series whose rows depend on their neighbours.
     resamples : int, optional
         How many resamples to draw.
+    alpha : float, optional
+        One minus the interval's level. Several comparisons on one val range share
+        0.05 between them: pass the alpha ``lab run`` prints after a val run. Each
+        tail holds ``resamples * alpha / 2`` draws, so raise ``resamples`` as
+        ``alpha`` shrinks.
 
     Returns
     -------
@@ -202,13 +231,20 @@ def paired_metric(
     ------
     Refused
         When ``paired`` would refuse the two scores, ``metrics`` does not return
-        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, or the metric
-        is not finite on the stored series or on a resample.
+        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, ``alpha`` is
+        not strictly between 0 and 1 or leaves a tail of less than one draw, or the
+        metric is not finite on the stored series or on a resample.
     """
     if block_rows < 1 or resamples < 2:
         raise Refused(
             f"block_rows={block_rows} and resamples={resamples}: a block holds at "
             "least one row and a spread needs at least two resamples"
+        )
+    _refuse_level(alpha=alpha)
+    if resamples * alpha / 2 < 1:
+        raise Refused(
+            f"alpha={alpha} over resamples={resamples} leaves each tail less than "
+            f"one draw; pass resamples of at least {math.ceil(2 / alpha)}"
         )
     (a, rows_a), (b, _) = (_table(ledger, s) for s in (score_a, score_b))
     _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
@@ -244,7 +280,7 @@ def paired_metric(
             for _ in range(resamples)
         ]
     )
-    low, high = np.percentile(draws, [2.5, 97.5])
+    low, high = np.quantile(draws, [alpha / 2, 1 - alpha / 2])
     return MetricPaired(
         len(a),
         len(folds),
@@ -254,6 +290,7 @@ def paired_metric(
         float(high),
         stored,
         resamples,
+        alpha,
     )
 
 
@@ -329,17 +366,177 @@ def paired_sets(
     a = np.array([np.mean([values[p][f] for p in pipelines]) for f in folds])
     b = np.array([np.mean([values[p][f] for p in references]) for f in folds])
     d = a - b
-    direction = ledger.sql(
-        "SELECT direction FROM score_fold s JOIN score_latest l ON l.score = s.score "
-        "WHERE l.evaluation = ? AND s.metric = ? ORDER BY l.seq DESC LIMIT 1",
-        (evaluation, metric),
-    )[0]["direction"]
+    direction = _direction(ledger, evaluation, metric)
     wins = None
     if direction in ("max", "min"):
         wins = int(((d > 0) if direction == "max" else (d < 0)).sum())
     std = float(d.std(ddof=1)) if len(d) > 1 else None
     t = float(d.mean() * np.sqrt(len(d)) / std) if std else None
     return SetPaired(len(d), float(d.mean()), std, t, wins, tuple(map(float, d)))
+
+
+def smallest_detectable(
+    delta_std: float, n_folds: int, alpha: float = ALPHA, power: float = POWER
+) -> float:
+    """The smallest true paired difference a count of folds would detect.
+
+    ``(t(1 - alpha / 2) + t(power)) * delta_std / sqrt(n_folds)``, both quantiles of
+    Student's t on ``n_folds - 1`` degrees of freedom. A true difference of this size
+    clears a two-sided fold-paired t test at ``alpha`` in about ``power`` of repeats;
+    a smaller one mostly does not, so a small delta with a small t says the folds
+    could not have shown it, not that it is absent. At five folds and the defaults it
+    is ``1.66 * delta_std``.
+
+    Parameters
+    ----------
+    delta_std : float
+        The sample standard deviation of the paired fold differences:
+        ``head_to_head.delta_std``.
+    n_folds : int
+        The folds paired.
+    alpha : float, optional
+        The two-sided significance level of the test.
+    power : float, optional
+        The chance of detecting a true difference of the returned size.
+
+    Returns
+    -------
+    float
+        The difference, in the metric's units and without a sign.
+
+    Raises
+    ------
+    Refused
+        When ``n_folds`` is below 2, ``delta_std`` is negative, or ``alpha`` or
+        ``power`` is not strictly between 0 and 1.
+
+    Examples
+    --------
+    >>> round(smallest_detectable(delta_std=0.0001, n_folds=5), 6)
+    0.000166
+    """
+    _refuse_level(alpha=alpha, power=power)
+    if n_folds < 2 or delta_std < 0:
+        raise Refused(
+            f"delta_std={delta_std} over n_folds={n_folds}: a spread is not negative "
+            "and needs at least two folds; at one fold read paired_metric's se"
+        )
+    df = n_folds - 1
+    reach = _t_quantile(1 - alpha / 2, df) + _t_quantile(power, df)
+    return reach * delta_std / math.sqrt(n_folds)
+
+
+@dataclasses.dataclass(frozen=True)
+class Contribution:
+    """What one change adds to a merged pipeline, read by leaving it out.
+
+    Attributes
+    ----------
+    change : str
+        The name the caller gave the change.
+    pipeline : str
+        The id of the merge without it.
+    n_folds : int
+        The folds paired.
+    delta_mean : float
+        The mean over folds of the full pipeline's metric against the metric without
+        the change, signed by the metric's direction so that positive means the
+        change helps.
+    delta_std : float
+        The sample standard deviation of those fold differences.
+    low, high : float
+        The ``1 - alpha`` interval of ``delta_mean`` on the fold-paired t.
+    verdict : str
+        ``"drop"`` when the whole interval is under the floor, ``"keep"`` when it is
+        above zero and reaches the floor, else ``"undecided"``.
+    """
+
+    change: str
+    pipeline: str
+    n_folds: int
+    delta_mean: float
+    delta_std: float
+    low: float
+    high: float
+    verdict: str
+
+
+def leave_one_out(
+    ledger: Ledger,
+    evaluation: str,
+    metric: str,
+    full: str,
+    without: Mapping[str, str],
+    floor: float,
+    alpha: float = ALPHA,
+) -> tuple[Contribution, ...]:
+    """Read each change's contribution to a merged pipeline as an interval.
+
+    ``full`` is the merge of every change and ``without`` names, per change, the
+    merge that leaves it out, all scored under one evaluation. A contribution is the
+    fold-paired difference between the two, with its ``1 - alpha`` interval on
+    Student's t. ``floor`` is the smallest contribution worth a component: the noise
+    floor a seed set measured. The verdict reads the interval, not its centre: a
+    change whose whole interval is under the floor is dropped, since nothing it could
+    plausibly add is worth having; one whose interval is above zero and reaches the
+    floor is kept; any other is undecided, which more folds or seeds can settle.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger holding the scores.
+    evaluation : str
+        The evaluation id every pipeline was scored under.
+    metric : str
+        The metric name, as the scorer's ``metrics`` returns it; it needs a direction.
+    full : str
+        The pipeline id of the merge of every change.
+    without : Mapping[str, str]
+        Per change, by any name, the pipeline id of the merge without it.
+    floor : float
+        The smallest contribution worth keeping, in the metric's units.
+    alpha : float, optional
+        One minus the interval's level.
+
+    Returns
+    -------
+    tuple[Contribution, ...]
+        One per change, in the order of ``without``.
+
+    Raises
+    ------
+    Refused
+        When ``without`` is empty, ``floor`` is negative, ``alpha`` is not strictly
+        between 0 and 1, a pipeline has no latest score under the evaluation, the
+        scores do not share one set of folds, there is one fold, or the metric has
+        no direction.
+    """
+    _refuse_level(alpha=alpha)
+    if not without or floor < 0:
+        raise Refused(
+            f"leave_one_out read {len(without)} change(s) against floor={floor}; "
+            "name at least one merge that leaves a change out, and a floor of 0 or more"
+        )
+    values = _fold_values(ledger, evaluation, metric, [full, *without.values()])
+    folds = sorted(values[full])
+    sign = {"max": 1.0, "min": -1.0}.get(_direction(ledger, evaluation, metric) or "")
+    if sign is None or len(folds) < 2:
+        raise Refused(
+            f"{metric} over {len(folds)} fold(s): an interval on the fold-paired t "
+            "needs a metric with a direction and at least two folds; at one fold "
+            "read paired_metric"
+        )
+    reach = _t_quantile(1 - alpha / 2, len(folds) - 1) / math.sqrt(len(folds))
+    read = []
+    for change, pipeline in without.items():
+        d = sign * np.array([values[full][f] - values[pipeline][f] for f in folds])
+        mean, std = float(d.mean()), float(d.std(ddof=1))
+        low, high = mean - reach * std, mean + reach * std
+        verdict = DROP if high < floor else KEEP if low > 0 else UNDECIDED
+        read.append(
+            Contribution(change, pipeline, len(folds), mean, std, low, high, verdict)
+        )
+    return tuple(read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -426,6 +623,49 @@ def predictions(ledger: Ledger, evaluation: str, pipeline: str) -> Predictions:
 
 
 # Private Functions ====================================================================
+
+
+def _direction(ledger: Ledger, evaluation: str, metric: str) -> str | None:
+    """The direction of a metric under an evaluation, as its newest score has it."""
+    rows = ledger.sql(
+        "SELECT direction FROM score_fold s JOIN score_latest l ON l.score = s.score "
+        "WHERE l.evaluation = ? AND s.metric = ? ORDER BY l.seq DESC LIMIT 1",
+        (evaluation, metric),
+    )
+    return rows[0]["direction"]
+
+
+def _refuse_level(**levels: float):
+    """Refuse a probability that is not strictly between 0 and 1."""
+    for name, value in levels.items():
+        if not 0 < value < 1:
+            raise Refused(f"{name}={value} is not strictly between 0 and 1")
+
+
+def _t_quantile(p: float, df: int) -> float:
+    """The ``p`` quantile of Student's t on ``df`` degrees of freedom.
+
+    With ``t = sqrt(df) * tan(angle)`` the density's integral from 0 is a constant
+    times the integral of ``cos(angle) ** (df - 1)``, smooth over a bounded range, so
+    Gauss-Legendre reads it and a bisection on the angle inverts it.
+    """
+    if p < 0.5:
+        return -_t_quantile(1 - p, df)
+    scale = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2))
+    scale /= math.sqrt(math.pi)
+
+    def above_half(angle: float) -> float:
+        at = angle / 2 * (_NODES + 1)
+        return scale * angle / 2 * float(_WEIGHTS @ np.cos(at) ** (df - 1))
+
+    lo, hi = 0.0, math.pi / 2
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if above_half(mid) < p - 0.5:
+            lo = mid
+        else:
+            hi = mid
+    return math.sqrt(df) * math.tan((lo + hi) / 2)
 
 
 def _series(ledger: Ledger, score: str, column: str) -> tuple[np.ndarray, list[int]]:
