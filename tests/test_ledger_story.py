@@ -513,6 +513,7 @@ def test_the_package_exports_what_a_project_imports():
         "Segments",
         "changes",
         "inner_split",
+        "leave_one_out",
         "load",
         "mean_blend",
         "merge",
@@ -3438,6 +3439,68 @@ def test_smallest_detectable_is_the_t_reach_of_the_folds():
         ml_lab.smallest_detectable(1.0, 5, alpha=0)
     with pytest.raises(Refused, match="power=1.0 is not strictly between"):
         ml_lab.smallest_detectable(1.0, 5, power=1.0)
+
+
+def test_leave_one_out_reads_each_contribution_as_an_interval(ledger, evaluation):
+    full, three, six = synthetic.ridge(1), synthetic.ridge(3), synthetic.ridge(6)
+    _run(ledger, evaluation, full, three, six)
+    without = {"three": three.id, "six": six.id}
+    pairs = {
+        r["reference"]: r
+        for r in ledger.sql(
+            "SELECT reference, delta_mean, delta_std, n_folds FROM head_to_head "
+            "WHERE pipeline = ? AND metric = 'pnl'",
+            (full.id,),
+        )
+    }
+    read = ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, 0.0)
+    assert [c.change for c in read] == ["three", "six"]
+    for c in read:
+        pair = pairs[c.pipeline]
+        reach = analytics._t_quantile(0.975, c.n_folds - 1) / np.sqrt(c.n_folds)
+        assert c.n_folds == pair["n_folds"]
+        assert np.isclose(c.delta_mean, pair["delta_mean"])
+        assert np.isclose(c.delta_std, pair["delta_std"])
+        assert np.isclose(c.low, c.delta_mean - reach * c.delta_std)
+        assert np.isclose(c.high, c.delta_mean + reach * c.delta_std)
+        expected = "drop" if c.high < 0 else "keep" if c.low > 0 else "undecided"
+        assert c.verdict == expected
+    top = max(c.high for c in read)
+    far = ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, top + 1)
+    assert {c.verdict for c in far} == {"drop"}
+    wide = ml_lab.leave_one_out(
+        ledger, evaluation.id, "pnl", full.id, without, 0.0, alpha=0.001
+    )
+    assert all(
+        w.low < c.low and w.high > c.high for w, c in zip(wide, read, strict=True)
+    )
+    cost = ml_lab.leave_one_out(
+        ledger, evaluation.id, "turnover", full.id, {"six": six.id}, 0.0
+    )
+    (turnover,) = ledger.sql(
+        "SELECT delta_mean FROM head_to_head WHERE pipeline = ? AND reference = ? "
+        "AND metric = 'turnover'",
+        (full.id, six.id),
+    )
+    assert np.isclose(cost[0].delta_mean, -turnover["delta_mean"])
+    with pytest.raises(Refused, match="name at least one merge"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, {}, 0.0)
+    with pytest.raises(Refused, match="a floor of 0 or more"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, -1.0)
+    with pytest.raises(Refused, match="no latest score"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, {"x": "nope"}, 0)
+    holdout = dataclasses.replace(evaluation, split=splits.Holdout(0.7), name="one")
+    _run(ledger, holdout, full, six)
+    with pytest.raises(Refused, match="at least two folds; at one fold read"):
+        ml_lab.leave_one_out(ledger, holdout.id, "pnl", full.id, {"six": six.id}, 0)
+    nodir = dataclasses.replace(
+        evaluation,
+        scorer=dataclasses.replace(synthetic.sign_scorer, directions={}),
+        name="nodir",
+    )
+    _run(ledger, nodir, full, six)
+    with pytest.raises(Refused, match="needs a metric with a direction"):
+        ml_lab.leave_one_out(ledger, nodir.id, "pnl", full.id, {"six": six.id}, 0)
 
 
 def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation):

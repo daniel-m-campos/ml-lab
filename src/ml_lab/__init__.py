@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 
 from ml_lab.analytics import (
+    leave_one_out,
     paired,
     paired_metric,
     paired_sets,
@@ -55,5 +56,6 @@ __all__ = [
     "paired_metric",
     "paired_sets",
     "smallest_detectable",
+    "leave_one_out",
     "note",
 ]
