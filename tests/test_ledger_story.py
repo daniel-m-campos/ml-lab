@@ -37,6 +37,7 @@ import pytest
 
 import ml_lab
 from ml_lab import (
+    analytics,
     cli,
     dates,
     declarations,
@@ -514,6 +515,7 @@ def test_the_package_exports_what_a_project_imports():
         "effects",
         "factorial",
         "inner_split",
+        "leave_one_out",
         "load",
         "mean_blend",
         "merge",
@@ -525,6 +527,7 @@ def test_the_package_exports_what_a_project_imports():
         "predictions",
         "rank_blend",
         "record",
+        "smallest_detectable",
     ]
     assert ml_lab.record is record and ml_lab.Fold is splits.Fold
 
@@ -784,7 +787,18 @@ def test_lab_run_summarises_each_evaluation_against_a_reference(
         r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; "
         r"delta [+-]\S+ ±\S+, t [+-]\S+, wins "
     )
-    assert re.search(line + r"\d+/\d+ vs ridge_1m; score \w+$", out, re.M), out
+    found = re.search(
+        line + r"\d+/(\d+) vs ridge_1m, smallest detectable (\S+); score \w+$",
+        out,
+        re.M,
+    )
+    assert found, out
+    (pair,) = ledger.sql(
+        "SELECT delta_std, n_folds FROM head_to_head WHERE name = 'ridge_3m' "
+        "AND reference_name = 'ridge_1m' AND metric = 'pnl'"
+    )
+    reach = ml_lab.smallest_detectable(pair["delta_std"], pair["n_folds"])
+    assert int(found[1]) == pair["n_folds"] and found[2] == f"{reach:.5g}"
     assert cli.main(args) == 0
     assert re.search(
         r"^  pnl ridge_3m: \S+ ±\S+ over \d+ folds, fit \S+ s; score \w+$",
@@ -2578,9 +2592,25 @@ def test_lab_run_refuses_an_unplanned_val_score_and_counts_the_planned(
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert "  val range: 1 pipeline scored on it so far" in out
+    assert "comparisons" not in out
     assert re.search(
         r"^  pnl ridge_1m: \S+ over 1 fold, fit \S+ s; score \w+$", out, re.M
     )
+    more = [synthetic.ridge(3), synthetic.ridge(6)]
+    _run(ledger, before, *more)
+    ml_lab.note(ledger, "two more", tag="plan", about=[p.id for p in more])
+    three = scratch / "val_three.py"
+    three.write_text(
+        module.read_text().replace(
+            "[synthetic.ridge(1)]",
+            "[synthetic.ridge(1), synthetic.ridge(3), synthetic.ridge(6)]",
+        )
+    )
+    assert cli.main([*args[:-1], str(three)]) == 0
+    assert (
+        "  val range: 3 pipelines scored on it so far, so 2 comparisons against a "
+        "reference: read each interval at alpha=0.025 (0.05 / 2)\n"
+    ) in capsys.readouterr().out
 
 
 def test_a_val_range_without_a_test_range_runs_to_the_end(ledger):
@@ -3548,6 +3578,89 @@ def _sharpe(series: np.ndarray) -> dict[str, float]:
     return {"sharpe": float(pnl.mean() / pnl.std()), "pnl": float(pnl.sum())}
 
 
+def test_smallest_detectable_is_the_t_reach_of_the_folds():
+    known = {(0.975, 4): 2.7764451, (0.8, 4): 0.9409646, (0.975, 1): 12.7062047}
+    known |= {(0.995, 10): 3.1692727, (0.975, 1000): 1.9623391, (0.5, 3): 0.0}
+    for (p, df), t in known.items():
+        assert np.isclose(analytics._t_quantile(p, df), t, atol=1e-6), (p, df)
+        assert np.isclose(analytics._t_quantile(1 - p, df), -t, atol=1e-6), (p, df)
+    five = ml_lab.smallest_detectable(1.0, 5)
+    assert np.isclose(five, (2.7764451 + 0.9409646) / np.sqrt(5))
+    assert ml_lab.smallest_detectable(2.0, 5) == 2 * five
+    assert ml_lab.smallest_detectable(1.0, 5, power=0.5) < five
+    assert ml_lab.smallest_detectable(1.0, 5, alpha=0.01) > five
+    assert ml_lab.smallest_detectable(1.0, 20) < five
+    assert ml_lab.smallest_detectable(0.0, 5) == 0
+    with pytest.raises(Refused, match="needs at least two folds"):
+        ml_lab.smallest_detectable(1.0, 1)
+    with pytest.raises(Refused, match="alpha=0 is not strictly between 0 and 1"):
+        ml_lab.smallest_detectable(1.0, 5, alpha=0)
+    with pytest.raises(Refused, match="power=1.0 is not strictly between"):
+        ml_lab.smallest_detectable(1.0, 5, power=1.0)
+
+
+def test_leave_one_out_reads_each_contribution_as_an_interval(ledger, evaluation):
+    full, three, six = synthetic.ridge(1), synthetic.ridge(3), synthetic.ridge(6)
+    _run(ledger, evaluation, full, three, six)
+    without = {"three": three.id, "six": six.id}
+    pairs = {
+        r["reference"]: r
+        for r in ledger.sql(
+            "SELECT reference, delta_mean, delta_std, n_folds FROM head_to_head "
+            "WHERE pipeline = ? AND metric = 'pnl'",
+            (full.id,),
+        )
+    }
+    read = ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, 0.0)
+    assert [c.change for c in read] == ["three", "six"]
+    for c in read:
+        pair = pairs[c.pipeline]
+        reach = analytics._t_quantile(0.975, c.n_folds - 1) / np.sqrt(c.n_folds)
+        assert c.n_folds == pair["n_folds"]
+        assert np.isclose(c.delta_mean, pair["delta_mean"])
+        assert np.isclose(c.delta_std, pair["delta_std"])
+        assert np.isclose(c.low, c.delta_mean - reach * c.delta_std)
+        assert np.isclose(c.high, c.delta_mean + reach * c.delta_std)
+        expected = "drop" if c.high < 0 else "keep" if c.low > 0 else "undecided"
+        assert c.verdict == expected
+    top = max(c.high for c in read)
+    far = ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, top + 1)
+    assert {c.verdict for c in far} == {"drop"}
+    wide = ml_lab.leave_one_out(
+        ledger, evaluation.id, "pnl", full.id, without, 0.0, alpha=0.001
+    )
+    assert all(
+        w.low < c.low and w.high > c.high for w, c in zip(wide, read, strict=True)
+    )
+    cost = ml_lab.leave_one_out(
+        ledger, evaluation.id, "turnover", full.id, {"six": six.id}, 0.0
+    )
+    (turnover,) = ledger.sql(
+        "SELECT delta_mean FROM head_to_head WHERE pipeline = ? AND reference = ? "
+        "AND metric = 'turnover'",
+        (full.id, six.id),
+    )
+    assert np.isclose(cost[0].delta_mean, -turnover["delta_mean"])
+    with pytest.raises(Refused, match="name at least one merge"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, {}, 0.0)
+    with pytest.raises(Refused, match="a floor of 0 or more"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, without, -1.0)
+    with pytest.raises(Refused, match="no latest score"):
+        ml_lab.leave_one_out(ledger, evaluation.id, "pnl", full.id, {"x": "nope"}, 0)
+    holdout = dataclasses.replace(evaluation, split=splits.Holdout(0.7), name="one")
+    _run(ledger, holdout, full, six)
+    with pytest.raises(Refused, match="at least two folds; at one fold read"):
+        ml_lab.leave_one_out(ledger, holdout.id, "pnl", full.id, {"six": six.id}, 0)
+    nodir = dataclasses.replace(
+        evaluation,
+        scorer=dataclasses.replace(synthetic.sign_scorer, directions={}),
+        name="nodir",
+    )
+    _run(ledger, nodir, full, six)
+    with pytest.raises(Refused, match="needs a metric with a direction"):
+        ml_lab.leave_one_out(ledger, nodir.id, "pnl", full.id, {"six": six.id}, 0)
+
+
 def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation):
     _run(ledger, evaluation, synthetic.ridge(1), synthetic.ridge(6))
     (row,) = ledger.sql(
@@ -3585,6 +3698,18 @@ def test_paired_metric_resamples_two_series_together(ledger, dataset, evaluation
         ml_lab.paired_metric(ledger, a, b, _sharpe, "auc")
     with pytest.raises(Refused, match="a spread needs at least two resamples"):
         ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", resamples=1)
+    assert ratio.alpha == 0.05
+    narrow = ml_lab.paired_metric(
+        ledger, a, b, _sharpe, "sharpe", resamples=200, alpha=0.5
+    )
+    assert narrow.alpha == 0.5 and narrow.se == ratio.se
+    assert ratio.low < narrow.low < narrow.high < ratio.high
+    with pytest.raises(Refused, match="pass resamples of at least 400"):
+        ml_lab.paired_metric(
+            ledger, a, b, _sharpe, "sharpe", resamples=200, alpha=0.005
+        )
+    with pytest.raises(Refused, match="alpha=1 is not strictly between 0 and 1"):
+        ml_lab.paired_metric(ledger, a, b, _sharpe, "sharpe", alpha=1)
 
 
 def test_paired_pairs_a_refit_cadence_twin_over_the_same_rows(
