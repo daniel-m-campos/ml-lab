@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import itertools
 import json
 from collections.abc import Callable
 from typing import Any, cast
@@ -474,6 +475,71 @@ def merge(base: Pipeline, *variants: Pipeline, name: str = "") -> Pipeline:
         )
     label = name or "+".join(who for who, _ in labelled)
     return dataclasses.replace(merged, name=label)
+
+
+def factorial(
+    base: Pipeline, *variants: Pipeline, half: bool = False
+) -> dict[tuple[str, ...], Pipeline]:
+    """Every on and off combination of the variants' changes to ``base``.
+
+    A two-level factorial design: each variant is a factor that is on or off, and
+    each combination is one pipeline, the ``merge`` of the variants switched on.
+    Scored under one evaluation, the design gives each variant's main effect as an
+    average over every setting of the others, and each pair's interaction, which a
+    run of one change at a time cannot show; ``ml_lab.effects`` reads both. ``k``
+    variants make ``2 ** k`` pipelines.
+
+    ``half=True`` keeps the combinations that leave an even number of variants off,
+    the merge of all among them: half the pipelines, at the price of aliasing. With
+    three variants each main effect is aliased with the interaction of the other
+    two; with four the main effects are clear and the interactions alias in pairs;
+    from five on, main effects and two-way interactions are clear of each other.
+
+    Parameters
+    ----------
+    base : Pipeline
+        The pipeline every variant was made from.
+    *variants : Pipeline
+        Named variants of ``base``, as ``merge`` takes them.
+    half : bool, optional
+        Keep the half fraction; it needs at least three variants.
+
+    Returns
+    -------
+    dict[tuple[str, ...], Pipeline]
+        Per combination, keyed by the names of the variants switched on in the
+        order given: ``()`` is ``base``, one name is that variant, more are their
+        merge under the names joined by ``+``.
+
+    Raises
+    ------
+    Refused
+        When fewer than two variants are given (three with ``half``), a variant has
+        no name or shares one, or ``merge`` refuses the variants.
+
+    Examples
+    --------
+    >>> design = factorial(ridge, shrunk, wide)  # doctest: +SKIP
+    >>> list(design)  # doctest: +SKIP
+    [(), ('shrunk',), ('wide',), ('shrunk', 'wide')]
+    >>> pipelines = list(design.values())  # doctest: +SKIP
+    """
+    names = [v.name for v in variants]
+    least = 3 if half else 2
+    if len(variants) < least or "" in names or len(set(names)) < len(names):
+        raise Refused(
+            f"factorial(half={half}) needs at least {least} variants, each under "
+            f"its own name; got {names}"
+        )
+    merge(base, *variants)
+    design: dict[tuple[str, ...], Pipeline] = {}
+    for size in range(len(variants) + 1):
+        if half and (len(variants) - size) % 2:
+            continue
+        for on in itertools.combinations(variants, size):
+            key = tuple(v.name for v in on)
+            design[key] = merge(base, *on) if len(on) > 1 else (on or (base,))[0]
+    return design
 
 
 @dataclasses.dataclass(frozen=True)

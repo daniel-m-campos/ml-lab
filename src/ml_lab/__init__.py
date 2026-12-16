@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 
 from ml_lab.analytics import (
+    effects,
     leave_one_out,
     paired,
     paired_metric,
@@ -19,6 +20,7 @@ from ml_lab.experiment import (
     Pipeline,
     Scorer,
     changes,
+    factorial,
     mean_blend,
     merge,
     pipeline_fields,
@@ -47,6 +49,7 @@ __all__ = [
     "rank_blend",
     # combining variants of one pipeline
     "merge",
+    "factorial",
     "changes",
     "pipeline_fields",
     # reading the log back
@@ -57,5 +60,6 @@ __all__ = [
     "paired_sets",
     "smallest_detectable",
     "leave_one_out",
+    "effects",
     "note",
 ]
