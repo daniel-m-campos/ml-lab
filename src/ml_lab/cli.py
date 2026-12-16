@@ -39,7 +39,7 @@ import sys
 from collections.abc import Iterable
 from typing import Any, cast
 
-from ml_lab import dataset, identity, runs
+from ml_lab import analytics, dataset, identity, runs
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.ledger import Ledger, Refused, actor, note
 
@@ -240,7 +240,8 @@ def _summary(
     """One line per scored pipeline and metric: the fold mean and spread from
     ``board``, the fit seconds the score stands on, against ``reference`` the paired
     delta with its spread, the t and the wins from ``head_to_head``, marked when the
-    pair's fits ran on several hosts, and the fits' numeric facts as ranges.
+    pair's fits ran on several hosts, then the smallest difference those folds
+    would detect, and the fits' numeric facts as ranges.
     """
     if not pipelines:
         return []
@@ -297,6 +298,11 @@ def _summary(
                 )
             if pair["mixed_hosts"]:
                 line += " (fits on several hosts)"
+            if pair["n_folds"] > 1:
+                reach = analytics.smallest_detectable(
+                    pair["delta_std"], pair["n_folds"]
+                )
+                line += f", smallest detectable {_number(reach)}"
         if cost is not None:
             facts = _fact_ranges(json.loads(cost["facts"]))
             line += f"; {facts}" if facts else ""
