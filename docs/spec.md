@@ -181,3 +181,4 @@ JOIN score_fit sf ON sf.score = l.score GROUP BY l.score ORDER BY seconds DESC;
 | `lab merge` | a second machine |
 | fit ids keyed by the visible prefix so a re-ingest keeps fits, and pairing across re-ingests | next PR; today a re-ingest refits everything |
 | timezone-aware clocks and ingest order | next PR |
+| a loaded dataset and a `prepare` object kept between runs | when loading and preparing the rows dominates a short run, so that screening leaves the ledger for a faster path. Today `load` reads the rows blob on every run, and `prepare` is built once per train range within a run and not recorded |
