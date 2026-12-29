@@ -11,6 +11,8 @@ Status: draft for review. Request 1's library function and its tests are built i
 
 ## Decisions for you
 
+> Later note: for rows with a clock, decision 3 and sections 3 and 4 are superseded. A batch registers its rule, its deciding response and its power before any run (`ml_lab.batches`, `lab register`), and a time-ordered study holds no val range back. Decisions 1 and 2 and the pre-step stand, and `ml_lab.sizing.walk_forward` turns the pre-step's reads into a walk-forward split. The bar in `val.py` remains the proposal for rows with no time order.
+
 1. **Is "not resolved from zero" enough to call a window cheap?** I added a second condition. A noisy read resolves nothing, so the rule as requested would reward it with the shortest window and an endless refit interval. The draft also needs the interval to exclude a loss of `tolerance`, which the user states. A window that fails only this is marked "not shown".
 2. **May a blocked fold be refused for its later side?** Today the reveal guard checks only the train rows before a scored block. A fold that trains on the rows right after it passes with no purge at all. I recommend refusing it. Existing studies with too small a purge would then have to raise it, which changes their evaluation ids.
 3. **Where is the bar recorded?** I recommend declaring it in `val.py` and writing its hash into the plan note's text. A new payload field would move the schema number, and every existing ledger would then be refused.
