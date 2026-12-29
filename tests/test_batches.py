@@ -360,6 +360,79 @@ def test_a_combination_the_design_did_not_run_is_fitted_after_the_read(
     assert abs(own.gain.mean) < own.predicted / 2
 
 
+# Days that come later ===============================================================
+
+
+def test_a_nomination_is_tested_on_the_windows_that_come_after(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("forward") / "ml-lab")
+    factored.ingest(ledger, factored.head(720))
+    batch = factored.batch()
+    batches.register(ledger, batch)
+    _run(ledger, batch)
+    result = batches.read(ledger, batch)
+    own = batches.fitted(ledger, batch)
+    assert len(result.labels) == 7 and own is not None
+    assert batches.forward(ledger, batch) is None
+
+    factored.ingest(ledger, factored.head(900))
+    assert batches.forward(ledger, batch) is None
+    reference = list(batch.replicates[batch.layout.reference].values())
+    chosen = list(batch.nominated(result.read.chosen).values())
+    report = runs.run(ledger, [*reference, *chosen], batch.evaluation, code_root=REPO)
+    found = batches.forward(ledger, batch)
+    again = batches.forward(ledger, batch)
+
+    assert (report.fits_computed, report.fits_reused) == (3 * 4, 7 * 4)
+    assert found is not None and again is not None
+    assert found.labels == ("2021-12-21", "2022-02-19", "2022-04-20")
+    assert found.days == (60, 60, 60) and found.evaluation != result.evaluation
+    assert found.before == pytest.approx(own.gain.mean)
+    assert found.gain.mean > 0 and len(found.gain.by_window) == 3
+    kinds = ledger.sql("SELECT kind FROM event_read ORDER BY seq")
+    assert [row["kind"] for row in kinds] == ["batch", "forward"]
+    kept = batches.recorded(ledger, batch)
+    assert kept is not None and kept.labels == result.labels
+    assert len(batches.looks(ledger, batch.evaluation)) == 1
+    with pytest.raises(Refused, match="names no anchors"):
+        batches.register(ledger, factored.batch(name="later", runs=4))
+
+
+def test_an_effect_is_compared_across_a_move_of_the_reference(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "moved")
+    first = factored.batch(name="first", factors=(factored.jitter, factored.salt))
+    batches.register(ledger, first)
+    _run(ledger, first)
+    batches.read(ledger, first)
+    calm = factored.reference.with_params(jitter=0.2).named("calm")
+    moved = factored.batch(
+        name="moved",
+        reference=calm,
+        factors=(
+            Factor(
+                "jitter",
+                low=calm.with_params(jitter=0.1),
+                high=calm.with_params(jitter=0.3),
+            ),
+            Factor("salt", options=(calm.with_params(salt=1),)),
+        ),
+        anchors=tuple(first.pipelines[:2]),
+    )
+    batches.register(ledger, moved)
+    with pytest.raises(Refused, match="was not"):
+        batches.carried(ledger, first, moved)
+    _run(ledger, moved)
+    batches.read(ledger, moved)
+
+    rows = {row.factor: row for row in batches.carried(ledger, first, moved)}
+
+    assert set(rows) == {"jitter", "salt"}
+    slope = rows["jitter"]
+    assert (slope.level, slope.unit) == ("slope", "per unit of params.jitter")
+    assert slope.earlier < 0 and slope.later < 0 and slope.windows == 10
+    assert slope.difference == pytest.approx(slope.later - slope.earlier)
+    assert rows["salt"].unit == "the option"
+
+
 # The registry =======================================================================
 
 

@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 
 from ml_lab import identity, reads
-from ml_lab.dataset import load, resolve
+from ml_lab.dataset import lineage, load, resolve
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
@@ -60,7 +60,6 @@ class Anchored:
     PENDING = "not refitted"
     REPRODUCED = "reproduced"
     DIFFERS = "differs"
-    MISSING = "missing"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -290,10 +289,9 @@ class Anchor:
     name : str
         Its name.
     state : str
-        ``"not refitted"`` while its score is still the one registered,
-        ``"reproduced"`` when it was fitted again and every prediction is byte for
-        byte the earlier one, ``"differs"`` when one is not, ``"missing"`` when it
-        has no score.
+        ``"not refitted"`` while the batch's run has not fitted it again,
+        ``"reproduced"`` when it was and every prediction is byte for byte the
+        earlier one, ``"differs"`` when one is not.
     detail : str
         For ``"differs"``, the folds that moved.
     """
@@ -319,6 +317,72 @@ class Fitted:
 
     gain: Effect
     predicted: float
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Forward:
+    """A nomination on the windows that came after its read: its only test.
+
+    Attributes
+    ----------
+    evaluation : str
+        The evaluation on the longer dataset the windows were scored under.
+    labels : tuple[str, ...]
+        The windows the read did not have.
+    days : tuple[int, ...]
+        Their scored days.
+    gain : Effect
+        The nominated combination less the reference in each of those windows,
+        signed so that positive is better; its standard error is not a number with
+        one window.
+    before : float
+        The same gain over the windows the read used, where the combination was
+        chosen.
+    """
+
+    evaluation: str
+    labels: tuple[str, ...]
+    days: tuple[int, ...]
+    gain: Effect
+    before: float
+
+
+@dataclasses.dataclass(frozen=True)
+class Carried:
+    """One factor's effect in two batches, to see whether it carried over a move of
+    the reference.
+
+    Attributes
+    ----------
+    factor : str
+        The factor's name.
+    level : str
+        The level compared: ``"slope"`` for a numeric factor, an option's level
+        for a categorical one.
+    unit : str
+        What the effects are per: a unit of the numeric field, or the option.
+    earlier, later : float
+        The effect in each batch, over the windows both read.
+    difference : float
+        ``later - earlier``.
+    se : float
+        The standard error of the difference from its scatter across those
+        windows.
+    t : float
+        ``difference / se``.
+    windows : int
+        The windows both batches read.
+    """
+
+    factor: str
+    level: str
+    unit: str
+    earlier: float
+    later: float
+    difference: float
+    se: float
+    t: float
+    windows: int
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -425,7 +489,8 @@ def register(ledger: Ledger, batch: Batch) -> str:
     """
     evaluation = _resolved(ledger, batch.evaluation)
     _refuse_declaration(batch)
-    if ledger.events(type=Event.BATCH, stream=evaluation.id, key=batch.name):
+    backbone = _backbone(ledger, evaluation)
+    if ledger.events(type=Event.BATCH, stream=backbone, key=batch.name):
         return _registered(ledger, batch)["id"]
     layout = batch.layout
     labels, days = _windows(ledger, evaluation)
@@ -440,7 +505,7 @@ def register(ledger: Ledger, batch: Batch) -> str:
         days=days,
     )
     replicates = batch.replicates
-    earlier = _batches(ledger, evaluation.id)
+    earlier = _batches(ledger, backbone)
     known = {
         pipeline
         for event in earlier
@@ -449,6 +514,7 @@ def register(ledger: Ledger, batch: Batch) -> str:
     }
     reference = set(p.id for p in replicates[layout.reference].values())
     scored = _scores(ledger, evaluation.id, [p.id for p in batch.pipelines])
+    held = _anchor_scores(ledger, evaluation.id, earlier, batch.anchors)
     fresh = [
         p
         for row in replicates
@@ -468,11 +534,11 @@ def register(ledger: Ledger, batch: Batch) -> str:
             "and this one names no anchors. List a few earlier runs as anchors, so "
             "the read can check that they still reproduce"
         )
-    unscored = [p.name or p.id for p in batch.anchors if p.id not in scored]
+    unscored = [p.name or p.id for p in batch.anchors if p.id not in held]
     if unscored:
         raise Refused(
-            f"batch {batch.name}: anchors {unscored} have no score under evaluation "
-            f"{evaluation.id}; an anchor is a run an earlier batch scored"
+            f"batch {batch.name}: anchors {unscored} have no score under this "
+            "backbone's evaluations; an anchor is a run an earlier batch scored"
         )
     aliases = layout.aliases()
     combinations = batch.combinations
@@ -509,7 +575,7 @@ def register(ledger: Ledger, batch: Batch) -> str:
             for i, row in enumerate(replicates)
         ],
         "anchors": [
-            {"pipeline": p.id, "name": p.name, "score": scored[p.id]["id"]}
+            {"pipeline": p.id, "name": p.name, "score": held[p.id]["id"]}
             for p in batch.anchors
         ],
         "windows": [
@@ -524,9 +590,9 @@ def register(ledger: Ledger, batch: Batch) -> str:
         },
     }
     batch_id = identity.content_hash({"batch": payload})
-    ledger.append(Event.BATCH, evaluation.id, batch.name, payload, id=batch_id)
+    ledger.append(Event.BATCH, backbone, batch.name, payload, id=batch_id)
     for factor in batch.factors:
-        _register_factor(ledger, evaluation.id, batch, factor)
+        _register_factor(ledger, backbone, batch, factor)
     if batch.anchors:
         note(
             ledger,
@@ -568,9 +634,7 @@ def anchors(ledger: Ledger, batch: Batch) -> tuple[Anchor, ...]:
     out = []
     for anchor in listed:
         latest = now.get(anchor["pipeline"])
-        if latest is None:
-            state, detail = Anchored.MISSING, ""
-        elif latest["id"] == anchor["score"]:
+        if latest is None or latest["id"] == anchor["score"]:
             state, detail = Anchored.PENDING, ""
         else:
             before = ledger.event(Event.SCORE, anchor["score"])["payload"]
@@ -611,8 +675,9 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
     event = _registered(ledger, batch)
     payload = event["payload"]
     evaluation = payload["evaluation"]
+    backbone = event["stream"]
     before = [
-        e for e in _reads(ledger, evaluation) if e["payload"]["batch"] == event["id"]
+        e for e in _reads(ledger, backbone) if e["payload"]["batch"] == event["id"]
     ]
     if before:
         raise Refused(
@@ -664,7 +729,7 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
         described = dataclasses.replace(
             described, effects={m: (described.effects | shown)[m] for m in means}
         )
-    earlier = [e for e in _reads(ledger, evaluation) if e["payload"]["kind"] == "batch"]
+    earlier = _reads(ledger, backbone)
     bars = [e["payload"]["bar"] for e in earlier] + [batch.rule.bar]
     combination = batch.combination([result.chosen[f.name] for f in batch.factors])
     out = BatchRead(
@@ -688,7 +753,7 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
         },
         combination=combination.id,
     )
-    ledger.append(Event.READ, evaluation, batch.name, _packed(out, batch.rule))
+    ledger.append(Event.READ, backbone, batch.name, _packed(out, batch.rule))
     return recorded(ledger, batch) or out
 
 
@@ -704,7 +769,7 @@ def recorded(ledger: Ledger, batch: Batch) -> BatchRead | None:
     event = _registered(ledger, batch)
     found = [
         e
-        for e in _reads(ledger, event["payload"]["evaluation"])
+        for e in _reads(ledger, event["stream"])
         if e["payload"]["batch"] == event["id"]
     ]
     return _unpacked(found[0]) if found else None
@@ -726,25 +791,158 @@ def fitted(ledger: Ledger, batch: Batch) -> Fitted | None:
     result = recorded(ledger, batch)
     if result is None or not any(result.read.chosen.values()):
         return None
-    layout = batch.layout
-    replicates = batch.replicates
-    chosen = list(batch.nominated(result.read.chosen).values())
-    reference = list(replicates[layout.reference].values())
-    scored = _scores(ledger, result.evaluation, [p.id for p in chosen + reference])
-    if any(p.id not in scored for p in chosen + reference):
+    gap = _gain(ledger, batch, result, result.evaluation, result.labels)
+    if gap is None:
         return None
-    rows = [[p.id for p in chosen], [p.id for p in reference]]
-    table = _table(scored, rows, batch.deciding, result.labels, batch.name)
-    means = _seed_mean(table)
-    sign = 1 if batch.evaluation.scorer.directions.get(batch.deciding) != "min" else -1
-    gap = sign * (means[0] - means[1])
-    weights = np.asarray(result.days, dtype=np.float64)
-    share = weights / weights.sum()
-    mean = float(share @ gap)
-    n = len(gap)
-    se = float(np.sqrt((share**2 @ (gap - mean) ** 2) * n / (n - 1)))
-    t = mean / se if se > 0 else float(np.sign(mean) * np.inf) if mean else 0.0
-    return Fitted(Effect("combination", 0, mean, se, t, gap), result.read.predicted)
+    return Fitted(_weighted("combination", gap, result.days), result.read.predicted)
+
+
+def forward(ledger: Ledger, batch: Batch) -> Forward | None:
+    """The nominated combination on the windows that came after its read.
+
+    Rows appended to the dataset add windows no read has seen. Once the reference
+    and the nominated combination are scored on the longer dataset, which fits only
+    the new windows, their difference there is the forward test of the nomination.
+    The first call that finds new windows records them.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The study's ledger.
+    batch : Batch
+        A batch that was read; its evaluation resolves to the newest dataset.
+
+    Returns
+    -------
+    Forward | None
+        The gain on the new windows beside the gain on the read's; None before the
+        read, when no factor moved, when the dataset has no later window, or while
+        the two are not scored on it.
+
+    Raises
+    ------
+    Refused
+        When the batch is not registered.
+    """
+    result = recorded(ledger, batch)
+    if result is None or not any(result.read.chosen.values()):
+        return None
+    evaluation = _resolved(ledger, batch.evaluation)
+    labels, days = _windows(ledger, evaluation)
+    new = [i for i, label in enumerate(labels) if label not in result.labels]
+    if evaluation.id == result.evaluation or not new:
+        return None
+    gap = _gain(ledger, batch, result, evaluation.id, labels)
+    if gap is None:
+        return None
+    old = [i for i in range(len(labels)) if i not in new]
+    weights = np.asarray(days, dtype=np.float64)
+    before = float(weights[old] @ gap[old] / weights[old].sum()) if old else np.nan
+    found = Forward(
+        evaluation.id,
+        tuple(labels[i] for i in new),
+        tuple(int(days[i]) for i in new),
+        _weighted("combination", gap[new], [days[i] for i in new]),
+        before,
+    )
+    event = _registered(ledger, batch)
+    seen = [
+        e
+        for e in ledger.events(type=Event.READ, stream=event["stream"])
+        if e["payload"]["kind"] == "forward"
+        and e["payload"]["batch"] == event["id"]
+        and e["payload"]["evaluation"] == evaluation.id
+    ]
+    if not seen:
+        ledger.append(
+            Event.READ,
+            event["stream"],
+            batch.name,
+            {
+                "kind": "forward",
+                "batch": event["id"],
+                "name": batch.name,
+                "evaluation": evaluation.id,
+                "deciding": batch.deciding,
+                "labels": list(found.labels),
+                "days": list(found.days),
+                "gain": _effect_out(found.gain),
+                "before": _out(found.before),
+                "outcome": result.read.outcome,
+            },
+        )
+    return found
+
+
+def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]:
+    """Each factor two read batches share, with its effect in both.
+
+    When a recipe is established the reference moves to it and the next design is
+    centred there. An effect measured around the old reference is expected to hold
+    around the new one; this reads whether it did. A numeric factor is compared as
+    a slope per unit of its field, since its levels moved with the reference. A
+    categorical option is compared when its level is the same in both.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The study's ledger.
+    earlier, later : Batch
+        Two batches of one backbone, both read.
+
+    Returns
+    -------
+    tuple[Carried, ...]
+        One row per numeric factor and per shared option, over the windows both
+        batches read; empty when they share no factor or fewer than two windows.
+
+    Raises
+    ------
+    Refused
+        When a batch is not registered or not read.
+    """
+    events = [_registered(ledger, earlier), _registered(ledger, later)]
+    found = [recorded(ledger, earlier), recorded(ledger, later)]
+    if found[0] is None or found[1] is None:
+        raise Refused(
+            f"carried compares two batches that were read; {earlier.name} or "
+            f"{later.name} was not"
+        )
+    first, second = found[0], found[1]
+    shared = [label for label in first.labels if label in second.labels]
+    if len(shared) < 2:
+        return ()
+    at = [[r.labels.index(label) for label in shared] for r in (first, second)]
+    days = [second.days[i] for i in at[1]]
+    factors = [{f["name"]: f for f in e["payload"]["factors"]} for e in events]
+    out = []
+    for name in factors[0].keys() & factors[1].keys():
+        for level, unit, scales, codes in _shared_levels(
+            factors[0][name], factors[1][name]
+        ):
+            series = [
+                _by_window(read.read, name, code)[rows] / scale
+                for read, code, rows, scale in zip(
+                    (first, second), codes, at, scales, strict=True
+                )
+            ]
+            was = _weighted(name, series[0], days)
+            now = _weighted(name, series[1], days)
+            gap = _weighted(name, series[1] - series[0], days)
+            out.append(
+                Carried(
+                    name,
+                    level,
+                    unit,
+                    was.mean,
+                    now.mean,
+                    gap.mean,
+                    gap.se,
+                    gap.t,
+                    len(shared),
+                )
+            )
+    return tuple(sorted(out, key=lambda row: (row.factor, row.level)))
 
 
 def settle(
@@ -777,7 +975,7 @@ def settle(
         When the status is unknown, the text is blank, or no batch on the backbone
         registered the factor.
     """
-    backbone = _resolved(ledger, evaluation).id
+    backbone = _backbone(ledger, _resolved(ledger, evaluation))
     events = ledger.events(type=Event.FACTOR, stream=backbone, key=factor)
     if status not in Status.ALL or not text.strip() or not events:
         raise Refused(
@@ -792,7 +990,7 @@ def looks(ledger: Ledger, evaluation: Evaluation) -> list[dict[str, Any]]:
     """The batch reads a backbone's days have had, oldest first: per read the batch,
     when, its bar and its outcome.
     """
-    backbone = _resolved(ledger, evaluation).id
+    backbone = _backbone(ledger, _resolved(ledger, evaluation))
     return [
         {
             "batch": e["payload"]["name"],
@@ -802,7 +1000,6 @@ def looks(ledger: Ledger, evaluation: Evaluation) -> list[dict[str, Any]]:
             "outcome": e["payload"]["outcome"],
         }
         for e in _reads(ledger, backbone)
-        if e["payload"]["kind"] == "batch"
     ]
 
 
@@ -852,6 +1049,16 @@ def _resolved(ledger: Ledger, evaluation: Evaluation) -> Evaluation:
     return dataclasses.replace(
         evaluation, dataset_id=resolve(ledger, evaluation.dataset_id)
     )
+
+
+def _backbone(ledger: Ledger, evaluation: Evaluation) -> str:
+    """The id a study's record is kept under: the evaluation on the oldest dataset
+    its dataset extends, so appended rows keep the batches, the factors and the
+    count of reads.
+    """
+    chain = lineage(ledger, evaluation.dataset_id)
+    root = chain[0][0] if chain else evaluation.dataset_id
+    return dataclasses.replace(evaluation, dataset_id=root).id
 
 
 def _refuse_declaration(batch: Batch):
@@ -999,11 +1206,31 @@ def _batches(ledger: Ledger, backbone: str) -> list[dict[str, Any]]:
 
 
 def _reads(ledger: Ledger, backbone: str) -> list[dict[str, Any]]:
-    return ledger.events(type=Event.READ, stream=backbone)
+    """The batch reads on a backbone, oldest first; a forward read is not one."""
+    events = ledger.events(type=Event.READ, stream=backbone)
+    return [e for e in events if e["payload"]["kind"] == "batch"]
+
+
+def _anchor_scores(
+    ledger: Ledger,
+    evaluation: str,
+    earlier: list[dict[str, Any]],
+    listed: Sequence[Pipeline],
+) -> dict[str, dict[str, Any]]:
+    """Per anchor that has one, its latest score under the batch's evaluation or,
+    failing that, under the newest earlier batch's that scored it.
+    """
+    ids = [p.id for p in listed]
+    out: dict[str, dict[str, Any]] = {}
+    held = [evaluation, *(e["payload"]["evaluation"] for e in reversed(earlier))]
+    for candidate in dict.fromkeys(held):
+        for pipeline, score in _scores(ledger, candidate, ids).items():
+            out.setdefault(pipeline, score)
+    return out
 
 
 def _registered(ledger: Ledger, batch: Batch) -> dict[str, Any]:
-    backbone = _resolved(ledger, batch.evaluation).id
+    backbone = _backbone(ledger, _resolved(ledger, batch.evaluation))
     found = ledger.events(type=Event.BATCH, stream=backbone, key=batch.name)
     if not found:
         raise Refused(
@@ -1049,15 +1276,15 @@ def _scores(
 def _moved_folds(
     ledger: Ledger, before: dict[str, Any], after: dict[str, Any]
 ) -> list[str]:
-    """The labels of the folds whose prediction bytes differ between two scores of
-    one pipeline.
+    """The labels of the folds both scores of one pipeline hold whose prediction
+    bytes differ.
     """
+    was = {f["label"]: before["predictions"][str(f["fold"])] for f in before["folds"]}
     moved = []
     for fold in after["folds"]:
-        index = str(fold["fold"])
-        was = before["predictions"].get(index)
-        now = after["predictions"].get(index)
-        if was is None or _blob(ledger, was) != _blob(ledger, now):
+        earlier = was.get(fold["label"])
+        now = after["predictions"][str(fold["fold"])]
+        if earlier is not None and _blob(ledger, earlier) != _blob(ledger, now):
             moved.append(fold["label"])
     return moved
 
@@ -1104,6 +1331,89 @@ def _table(
                 )
             out[i, j] = [f["metrics"][metric] for f in folds]
     return out
+
+
+def _gain(
+    ledger: Ledger,
+    batch: Batch,
+    result: BatchRead,
+    evaluation: str,
+    labels: Sequence[str],
+) -> np.ndarray | None:
+    """The nominated combination's deciding response less the reference's in each
+    window of an evaluation, signed so that positive is better; None while either
+    has a seed without a score there.
+    """
+    chosen = [p.id for p in batch.nominated(result.read.chosen).values()]
+    reference = [p.id for p in batch.replicates[batch.layout.reference].values()]
+    scored = _scores(ledger, evaluation, chosen + reference)
+    if any(p not in scored for p in chosen + reference):
+        return None
+    table = _table(scored, [chosen, reference], batch.deciding, labels, batch.name)
+    means = _seed_mean(table)
+    directions = batch.evaluation.scorer.directions
+    sign = -1 if directions.get(batch.deciding) == "min" else 1
+    return sign * (means[0] - means[1])
+
+
+def _weighted(
+    name: str, values: np.ndarray, days: Sequence[float] | np.ndarray
+) -> Effect:
+    """A per-window series as an effect: its day-weighted mean and the standard
+    error from its scatter across windows, not a number with one window.
+    """
+    weights = np.asarray(days, dtype=np.float64)
+    share = weights / weights.sum()
+    mean = float(share @ values)
+    n = len(values)
+    if n < 2:
+        return Effect(name, 0, mean, float("nan"), float("nan"), values)
+    se = float(np.sqrt((share**2 @ (values - mean) ** 2) * n / (n - 1)))
+    t = mean / se if se > 0 else float(np.sign(mean) * np.inf) if mean else 0.0
+    return Effect(name, 0, mean, se, t, values)
+
+
+def _by_window(read: Read, factor: str, level: int) -> np.ndarray:
+    return next(
+        e.by_window for e in read.effects if e.factor == factor and e.level == level
+    )
+
+
+def _shared_levels(
+    first: dict[str, Any], second: dict[str, Any]
+) -> list[tuple[str, str, tuple[float, float], tuple[int, int]]]:
+    """What two registrations of one factor can be compared on: per comparison its
+    level, its unit, each batch's divisor and each batch's level index.
+    """
+    if first["numeric"] and second["numeric"]:
+        steps = [_step(first), _step(second)]
+        if steps[0] is None or steps[1] is None or first["fields"] != second["fields"]:
+            return []
+        unit = f"per unit of {first['fields'][0]}"
+        return [("slope", unit, (steps[0], steps[1]), (1, 1))]
+    if first["numeric"] or second["numeric"]:
+        return []
+    out = []
+    for code, level in second["levels"].items():
+        same = [c for c, held in first["levels"].items() if held == level]
+        if same and first["reference"] == second["reference"]:
+            said = json.dumps(level, sort_keys=True, default=str)
+            out.append((said, "the option", (1.0, 1.0), (int(same[0]), int(code))))
+    return out
+
+
+def _step(factor: dict[str, Any]) -> float | None:
+    """The distance from a numeric factor's reference to its high level, when it
+    moves one numeric field.
+    """
+    if len(factor["fields"]) != 1:
+        return None
+    field = factor["fields"][0]
+    high, centre = factor["levels"]["1"].get(field), factor["reference"].get(field)
+    numbers = all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in (high, centre)
+    )
+    return float(high - centre) if numbers and high != centre else None
 
 
 def _seed_mean(table: np.ndarray) -> np.ndarray:

@@ -15,7 +15,6 @@ from ml_lab.ledger import Event, Ledger
 from tests import drifting, factored
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-WORLD = drifting.world(turn=0.0)
 FOLDS = {720: 7, 780: 8, 900: 10}
 """Walk-forward windows of 60 dates from date 300, by the dates a dataset holds."""
 
@@ -30,11 +29,8 @@ def ledger(tmp_path) -> Ledger:
     return Ledger(tmp_path / "ml-lab")
 
 
-def _head(dates: int, rows: Dataset = WORLD) -> Dataset:
-    """The world's first ``dates`` dates."""
-    n = dates * drifting.PER
-    assert rows.ts is not None
-    return Dataset({k: v[:n] for k, v in rows.columns.items()}, rows.ts[:n])
+def _head(dates: int) -> Dataset:
+    return factored.head(dates)
 
 
 def lagged(dataset: Dataset) -> dict[str, np.ndarray]:

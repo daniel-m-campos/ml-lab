@@ -81,6 +81,14 @@ def seeded(pipeline: Pipeline, seed: int) -> Pipeline:
     return pipeline.with_params(seed=seed)
 
 
+def head(dates: int) -> Dataset:
+    """The still world's first ``dates`` dates: a history that later rows extend."""
+    rows = drifting.world(turn=0.0)
+    n = dates * drifting.PER
+    assert rows.ts is not None
+    return Dataset({k: v[:n] for k, v in rows.columns.items()}, rows.ts[:n])
+
+
 def ingest(ledger: Ledger, rows: Dataset | None = None) -> str:
     rows = drifting.world(turn=0.0) if rows is None else rows
     return record(ledger, rows, source="factored", targets=("y",))
