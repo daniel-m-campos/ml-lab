@@ -603,6 +603,20 @@ def register(ledger: Ledger, batch: Batch) -> str:
     return batch_id
 
 
+def registration(ledger: Ledger, batch: Batch) -> dict[str, Any]:
+    """A registered batch as its event holds it: the question, the factors with
+    their absolute levels, the design with its aliases, the runs, the anchors, the
+    rule, the windows and the power statement.
+
+    Raises
+    ------
+    Refused
+        When the batch is not registered, or declares other runs, another rule or
+        another deciding response than it registered.
+    """
+    return _registered(ledger, batch)["payload"]
+
+
 def power_statement(ledger: Ledger, batch: Batch) -> tuple[Power, ...]:
     """The power table a registered batch committed to.
 

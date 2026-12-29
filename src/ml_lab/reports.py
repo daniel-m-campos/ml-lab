@@ -1,0 +1,725 @@
+"""The standard report of a read batch, as markdown or one HTML page.
+
+A report prints what the read recorded and reads no score the read did not: the
+outcome in its fixed wording, the nominated combination with its own fit beside
+what the effects predicted, every effect with its interval and window by window,
+the grid of effects on every response, the noise in plain words, the mixed model,
+the design with what it aliases, the power the batch registered, the anchors, and
+how many times the days have been read. Printing it again is not another look.
+
+Examples
+--------
+>>> print(report(ledger, batch).markdown())  # doctest: +SKIP
+>>> page = report(ledger, batch).html()  # doctest: +SKIP
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import html
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from ml_lab import analytics, batches, mixed
+from ml_lab.batches import Batch, BatchRead, Carried, Fitted, Forward
+from ml_lab.ledger import Ledger, Refused
+from ml_lab.mixed import Mixed
+from ml_lab.reads import Effect
+
+SHADE_AT = 4.0
+"""The size of ``t`` at which a grid cell is fully shaded."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Table:
+    header: list[str]
+    rows: list[list[str]]
+    shade: list[list[float | None]] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _Section:
+    title: str
+    text: list[str]
+    tables: list[_Table] = dataclasses.field(default_factory=list)
+    chart: tuple[list[str], list[float], int] | None = None
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Report:
+    """Everything a batch's report prints.
+
+    Attributes
+    ----------
+    registered : dict[str, Any]
+        The batch as registered: its question, design, rule and power statement.
+    result : BatchRead
+        The recorded read.
+    fitted : Fitted | None
+        The nominated combination's own result, once it is scored.
+    forward : Forward | None
+        The nomination on windows that came after the read, once there are any.
+    model : Mixed | None
+        The mixed model, when statsmodels is installed and it fitted.
+    carried : tuple[Carried, ...]
+        The factors shared with an earlier batch, effect beside effect.
+    looks : list[dict[str, Any]]
+        The batch reads the backbone's days have had.
+    """
+
+    registered: dict[str, Any]
+    result: BatchRead
+    fitted: Fitted | None
+    forward: Forward | None
+    model: Mixed | None
+    carried: tuple[Carried, ...]
+    looks: list[dict[str, Any]]
+
+    def markdown(self) -> str:
+        """The report as markdown."""
+        out: list[str] = []
+        for i, section in enumerate(_sections(self)):
+            out.append(f"{'#' if i == 0 else '##'} {section.title}")
+            out += ["", *_spaced(section.text)]
+            for table in section.tables:
+                out += [
+                    "| " + " | ".join(table.header) + " |",
+                    "|" + "---|" * len(table.header),
+                    *("| " + " | ".join(row) + " |" for row in table.rows),
+                    "",
+                ]
+        return "\n".join(out).rstrip() + "\n"
+
+    def html(self) -> str:
+        """The report as one HTML page: the same sections, the grid shaded by ``t``
+        and the nominated combination's running gain drawn.
+        """
+        sections = _sections(self)
+        body = []
+        for i, section in enumerate(sections):
+            tag = "h1" if i == 0 else "h2"
+            body.append(f"<{tag}>{html.escape(section.title)}</{tag}>")
+            body += [f"<p>{html.escape(line)}</p>" for line in section.text]
+            if section.chart is not None:
+                body.append(_chart(*section.chart))
+            body += [_html_table(table) for table in section.tables]
+        title = html.escape(sections[0].title)
+        return _PAGE.format(title=title, body="\n".join(body))
+
+
+# Public Functions ===================================================================
+
+
+def report(
+    ledger: Ledger,
+    batch: Batch,
+    *,
+    earlier: Batch | None = None,
+    blocks: int = 1,
+    model: bool = True,
+) -> Report:
+    """Gather a read batch's report.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The study's ledger.
+    batch : Batch
+        A batch that was read.
+    earlier : Batch, optional
+        An earlier read batch to compare shared factors with, as after a move of
+        the reference.
+    blocks : int, optional
+        The blocks each window is cut into for the mixed model.
+    model : bool, optional
+        Whether to fit the mixed model; it is skipped without statsmodels.
+
+    Returns
+    -------
+    Report
+        The report; ``markdown`` and ``html`` print it.
+
+    Raises
+    ------
+    Refused
+        When the batch is not registered or not read.
+    """
+    result = batches.recorded(ledger, batch)
+    if result is None:
+        raise Refused(
+            f"batch {batch.name} was not read; a report prints a recorded read"
+        )
+    described = None
+    if model:
+        try:
+            described = mixed.fit(ledger, batch, blocks=blocks)
+        except Refused:
+            described = None
+    return Report(
+        registered=batches.registration(ledger, batch),
+        result=result,
+        fitted=batches.fitted(ledger, batch),
+        forward=batches.forward(ledger, batch),
+        model=described,
+        carried=batches.carried(ledger, earlier, batch) if earlier else (),
+        looks=batches.looks(ledger, batch.evaluation),
+    )
+
+
+# Private Functions ==================================================================
+
+
+def _sections(report: Report) -> list[_Section]:
+    sections = [
+        _outcome(report),
+        _nomination(report),
+        _effects(report),
+        _by_window(report),
+        _grid(report),
+        _noise(report),
+    ]
+    if report.model is not None:
+        sections.append(_model(report.model))
+    sections += [_design(report), _looks(report)]
+    if report.forward is not None:
+        sections.append(_later(report))
+    if report.carried:
+        sections.append(_carried(report))
+    return sections
+
+
+def _model(model: Mixed) -> _Section:
+    reached = ", ".join(f"{m} {v:.3f}" for m, v in model.likelihoods.items())
+    text = [
+        "The mixed model is description: the read above decides. It is fitted to "
+        f"{model.rows} rows, one per run, window and block, and the {model.method} "
+        f"fit was kept (log likelihoods: {reached})."
+    ]
+    if not model.agreed:
+        text.append(
+            "The optimisers did not agree: one stopped short of the optimum. Only "
+            "the kept fit is to be read."
+        )
+    terms = [[t.name, _n(t.effect), _n(t.se), _n(t.z)] for t in model.terms]
+    parts = [line.split(": ", 1) for line in model.words()]
+    return _Section(
+        "Mixed model",
+        text,
+        [
+            _Table(["term", "effect per coded unit", "se", "z"], terms),
+            _Table(["standard deviation", "of"], parts),
+        ],
+    )
+
+
+def _outcome(report: Report) -> _Section:
+    held, rule = report.result, report.registered["rule"]
+    days = sum(held.days)
+    if held.read.nominated:
+        lead = (
+            f"Nominated on all days. The combination below was chosen and judged "
+            f"on the same {days} days in {len(held.days)} windows, so nothing here "
+            "tests it. Its test is the days that come later."
+        )
+    else:
+        lead = (
+            f"Not nominated. The statistic sits above {held.read.share:.0%} of its "
+            f"null, under the bar of {rule['bar']:.0%}, on {days} days in "
+            f"{len(held.days)} windows. The reference stays."
+        )
+    asked = f"Question: {report.registered['question']}"
+    return _Section(f"{held.name}: {held.read.outcome}", [asked, lead])
+
+
+def _nomination(report: Report) -> _Section:
+    held, rule = report.result, report.registered["rule"]
+    read = held.read
+    moved = [name for name, level in read.chosen.items() if level]
+    if not moved:
+        text = ["No factor's effect cleared the rule, so no combination is nominated."]
+        return _Section("The nomination", text)
+    rows = [
+        [
+            factor["name"],
+            _level(factor, 0),
+            _level(factor, read.chosen[factor["name"]]),
+        ]
+        for factor in report.registered["factors"]
+    ]
+    text = [
+        f"The summed effect of the moves is {_n(read.statistic)} standard errors. "
+        f"That is above {read.share:.1%} of {read.patterns} sign patterns of the "
+        f"windows, each with the choice made again; the bar is {rule['bar']:.0%}.",
+        f"The effects add up to a gain of {_n(read.predicted)} in {held.deciding}. "
+        "That number reads high, because the moves were chosen for their effects.",
+    ]
+    chart = None
+    tables = [_Table(["factor", "reference", "nominated"], rows)]
+    if report.fitted is None:
+        text.append(
+            "The combination is not scored yet. Fit it and print this report "
+            "again: its own result is the number to quote."
+        )
+    else:
+        gain = report.fitted.gain
+        text.append(
+            f"As fitted, the combination gains {_n(gain.mean)} over the reference "
+            f"(standard error {_n(gain.se)}, t {_n(gain.t)}), against the "
+            f"{_n(report.fitted.predicted)} the effects predicted."
+        )
+        running = _running(gain.by_window, held.days)
+        tables.append(
+            _Table(
+                ["window", "days", "gain", "running gain"],
+                [
+                    [label, str(days), _n(value), _n(total)]
+                    for label, days, value, total in zip(
+                        held.labels, held.days, gain.by_window, running, strict=True
+                    )
+                ],
+            )
+        )
+        chart = (list(held.labels), running, len(running))
+        if report.forward is not None:
+            after = report.forward
+            both = np.concatenate([gain.by_window, after.gain.by_window])
+            running = _running(both, [*held.days, *after.days])
+            chart = ([*held.labels, *after.labels], running, len(held.labels))
+    return _Section("The nomination", text, tables, chart)
+
+
+def _effects(report: Report) -> _Section:
+    held = report.result
+    reach = analytics._t_quantile(0.975, len(held.days) - 1)
+    factors = {f["name"]: f for f in report.registered["factors"]}
+    rows = []
+    for effect in held.read.effects:
+        chosen = held.read.chosen[effect.factor]
+        moved = chosen == effect.level or (chosen == -1 and effect.level == 1)
+        rows.append(
+            [
+                effect.factor,
+                _move(factors[effect.factor], effect.level),
+                _n(effect.mean),
+                _n(effect.se),
+                f"{_n(effect.mean - reach * effect.se)} to "
+                f"{_n(effect.mean + reach * effect.se)}",
+                _n(effect.t),
+                {True: "yes", False: ""}[moved]
+                + (" (to the low side)" if chosen == -1 and effect.level == 1 else ""),
+            ]
+        )
+    text = [
+        f"Each effect is a gain in {held.deciding} over the reference, positive "
+        "when better. Its standard error is its scatter across the windows, "
+        "weighted by days, and the interval is 95% on that scatter."
+    ]
+    curve = held.read.curvature
+    if curve is not None:
+        side = "beats" if curve.mean > 0 else "trails"
+        text.append(
+            f"Curvature: the reference {side} what the effects predict at it by "
+            f"{_n(abs(curve.mean))} (t {_n(curve.t)}). A positive, clear curvature "
+            "says the best level lies inside the range tried, not at its edge."
+        )
+    header = ["factor", "move", "effect", "se", "95% interval", "t", "moved"]
+    return _Section(f"Effects on {held.deciding}", text, [_Table(header, rows)])
+
+
+def _by_window(report: Report) -> _Section:
+    held = report.result
+    factors = {f["name"]: f for f in report.registered["factors"]}
+    names = [
+        f"{e.factor} {_move(factors[e.factor], e.level)}" for e in held.read.effects
+    ]
+    rows = [
+        [label, str(days), *(_n(e.by_window[i]) for e in held.read.effects)]
+        for i, (label, days) in enumerate(zip(held.labels, held.days, strict=True))
+    ]
+    shade = [
+        [None, None, *(_scaled(e.by_window[i], e) for e in held.read.effects)]
+        for i in range(len(held.labels))
+    ]
+    text = ["An effect that holds shows the same sign in most windows."]
+    return _Section(
+        "Each effect by window", text, [_Table(["window", "days", *names], rows, shade)]
+    )
+
+
+def _grid(report: Report) -> _Section:
+    held = report.result
+    grid = held.grid
+    factors = {f["name"]: f for f in report.registered["factors"]}
+    responses = list(grid.effects)
+    first = grid.effects[responses[0]]
+    rows, shade = [], []
+    for c, effect in enumerate(first):
+        cells = [grid.effects[r][c] for r in responses]
+        rows.append(
+            [
+                f"{effect.factor} {_move(factors[effect.factor], effect.level)}",
+                *(f"{_n(cell.mean)} (t {_n(cell.t)})" for cell in cells),
+            ]
+        )
+        shade.append([None, *(float(np.clip(cell.t, -9, 9)) for cell in cells)])
+    counted = [r for r in responses if r not in held.fixed]
+    text = [
+        f"{held.deciding} decides; the other responses are description. Each cell "
+        "is an effect in its response's units, positive when better, with its t.",
+        f"{grid.clear} of the {grid.cells} cells over {', '.join(counted)} are at "
+        f"or past a t of {_n(grid.level)}. With nothing true about "
+        f"{grid.by_chance:.1f} would be, and {grid.share:.0%} of the null has at "
+        f"least {grid.clear}.",
+    ]
+    if held.fixed:
+        text.append(
+            f"{', '.join(held.fixed)}: held fixed by the comparison's own rules, "
+            "so it cannot respond and is not counted. Score the runs under an "
+            "unmatched evaluation to read it."
+        )
+    header = ["move", *(_response(report, r) for r in responses)]
+    return _Section("Every response", text, [_Table(header, rows, shade)])
+
+
+def _noise(report: Report) -> _Section:
+    held = report.result
+    read = held.read
+    windows = len(held.days)
+    text = [
+        f"Across windows, one factor's effect has a standard deviation of "
+        f"{_n(read.spread)}. This is the number a later batch's power statement "
+        "takes as its spread.",
+        f"Between adjacent windows the effects correlate at {read.persistence:.2f}; "
+        f"with no persistence that reads about {-1 / windows:.2f}. A clearly "
+        "positive value means the sign-flip null is too lenient unless adjacent "
+        "windows flip together.",
+    ]
+    if held.seed_sd is not None:
+        text.append(
+            f"Between seeds of one combination in one window the standard "
+            f"deviation is {_n(held.seed_sd)}."
+        )
+    if held.copies:
+        text.append(
+            f"Seeds that predict identically, so their replicates are one run "
+            f"counted several times: {', '.join(held.copies)}. The seed reaches "
+            "nothing random in these combinations."
+        )
+    return _Section("Noise", text)
+
+
+def _design(report: Report) -> _Section:
+    held = report.registered
+    design, power = held["design"], held["power"]
+    said = {2: "II", 3: "III", 4: "IV", 5: "V or higher"}[design["resolution"]]
+    text = [
+        f"{len(held['runs'])} runs over {len(held['factors'])} factors, resolution "
+        f"{said}, read by this rule: {_rule(held['rule'])}."
+    ]
+    if design["generators"]:
+        text.append("Generators: " + ", ".join(design["generators"]) + ".")
+    shared = {m: a for m, a in design["mains"].items() if a}
+    if shared:
+        text.append(
+            "A main effect that shares its contrast with interactions cannot be "
+            "told from them: "
+            + "; ".join(f"{m} with {', '.join(a)}" for m, a in shared.items())
+            + "."
+        )
+    tied = [group for group in design["pairs"] if len(group) > 1]
+    if tied:
+        text.append(
+            "Interactions that share a contrast: "
+            + "; ".join(" = ".join(group) for group in tied)
+            + "."
+        )
+    text.append(
+        f"Power as registered, for a spread of {_n(power['spread'])} and a "
+        f"persistence of {power['persistence']:.2f}, with {power['real']} real "
+        "factor: how often the read nominates, how many real factors the "
+        "nomination keeps and how many it moves by chance."
+    )
+    rows = [
+        [
+            "nothing true" if row["effect"] == 0 else _n(row["effect"]),
+            f"{row['nominates']:.2f}",
+            f"{row['kept']:.2f}",
+            f"{row['passengers']:.2f}",
+        ]
+        for row in power["table"]
+    ]
+    tables = [
+        _Table(["true effect", "nominates", "real factors kept", "passengers"], rows)
+    ]
+    if report.result.anchors:
+        tables.append(
+            _Table(
+                ["anchor", "state"],
+                [
+                    [a.name or a.pipeline, f"{a.state} {a.detail}".strip()]
+                    for a in report.result.anchors
+                ],
+            )
+        )
+        text.append(
+            "Anchors are earlier runs fitted again; each reproduced its earlier "
+            "predictions byte for byte before this batch was read."
+        )
+    return _Section("Design and power", text, tables)
+
+
+def _looks(report: Report) -> _Section:
+    held = report.result
+    past = report.looks[: held.looks]
+    text = [
+        f"These days have been read {held.looks} "
+        f"{'time' if held.looks == 1 else 'times'}, this read included. With "
+        f"nothing true, about {held.false_expected:.1f} of those reads would "
+        "nominate. The selection correction covers the choice inside a batch, not "
+        "the choice of what to try next after seeing these days."
+    ]
+    because = {
+        f["name"]: f["because"] for f in report.registered["factors"] if f["because"]
+    }
+    if because:
+        text.append(
+            "On the list because of earlier reads of the same days: "
+            + "; ".join(f"{name} (after {', '.join(b)})" for name, b in because.items())
+            + "."
+        )
+    rows = [
+        [
+            look["batch"],
+            datetime.datetime.fromtimestamp(look["at"]).strftime("%Y-%m-%d"),
+            look["actor"],
+            f"{look['bar']:.0%}",
+            look["outcome"],
+        ]
+        for look in past
+    ]
+    return _Section(
+        "Looks at these days",
+        text,
+        [_Table(["batch", "read on", "by", "bar", "outcome"], rows)],
+    )
+
+
+def _later(report: Report) -> _Section:
+    after = report.forward
+    assert after is not None
+    gain = after.gain
+    text = [
+        f"{len(after.labels)} windows came after the read. On them the nominated "
+        f"combination gains {_n(gain.mean)} over the reference"
+        + (
+            f" (standard error {_n(gain.se)}, t {_n(gain.t)})."
+            if len(after.labels) > 1
+            else "; one window gives no standard error."
+        ),
+        f"On the windows the read used, where the combination was chosen, the "
+        f"gain was {_n(after.before)}. Only the later windows test it.",
+    ]
+    rows = [
+        [label, str(days), _n(value)]
+        for label, days, value in zip(
+            after.labels, after.days, gain.by_window, strict=True
+        )
+    ]
+    return _Section(
+        "Windows after the read", text, [_Table(["window", "days", "gain"], rows)]
+    )
+
+
+def _carried(report: Report) -> _Section:
+    rows = [
+        [
+            row.factor,
+            row.level,
+            row.unit,
+            _n(row.earlier),
+            _n(row.later),
+            _n(row.difference),
+            _n(row.se),
+            _n(row.t),
+        ]
+        for row in report.carried
+    ]
+    text = [
+        f"Factors this batch shares with an earlier one, over the "
+        f"{report.carried[0].windows} windows both read. An effect that carried "
+        "over a move of the reference shows a difference inside its noise."
+    ]
+    header = ["factor", "level", "per", "earlier", "now", "difference", "se", "t"]
+    return _Section("Carried over from the earlier batch", text, [_Table(header, rows)])
+
+
+def _spaced(text: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for block in text:
+        out += [block, ""]
+    return out
+
+
+def _level(factor: dict[str, Any], code: int) -> str:
+    """A factor's level in a few characters: its value when it moves one field."""
+    held = factor["reference"] if code == 0 else factor["levels"][str(code)]
+    if len(held) == 1:
+        (value,) = held.values()
+        return str(value)
+    if code == 0:
+        return "reference"
+    if factor["numeric"]:
+        return "low" if code < 0 else "high"
+    return f"option {code}"
+
+
+def _move(factor: dict[str, Any], code: int) -> str:
+    return f"{_level(factor, 0)} to {_level(factor, code)}"
+
+
+def _response(report: Report, metric: str) -> str:
+    described = {r["metric"]: r["description"] for r in report.registered["responses"]}
+    note = described.get(metric)
+    return f"{metric} ({note})" if note else metric
+
+
+def _rule(rule: dict[str, Any]) -> str:
+    choice = (
+        f"a factor moves when its effect clears {_n(rule['threshold'])} times its "
+        "standard error"
+        if rule["incumbent"]
+        else "every factor takes its better level"
+    )
+    flips = (
+        "each window flips alone"
+        if rule["together"] == 1
+        else f"adjacent windows flip {rule['together']} together"
+    )
+    return f"{choice}, the bar is {rule['bar']:.0%} of the sign-flip null, {flips}"
+
+
+def _running(values: np.ndarray, days: Sequence[float]) -> list[float]:
+    """The day-weighted gain accumulated window by window, over all the days."""
+    weights = np.asarray(days, dtype=np.float64)
+    return list(np.cumsum(values * weights) / weights.sum())
+
+
+def _scaled(value: float, effect: Effect) -> float:
+    """A window's effect on the scale a cell is shaded by: in units of the effect's
+    spread across windows.
+    """
+    spread = float(np.std(effect.by_window))
+    return float(np.clip(value / spread, -9, 9)) if spread > 0 else 0.0
+
+
+def _n(value: float) -> str:
+    if value != value:
+        return "n/a"
+    if value in (float("inf"), float("-inf")):
+        return "∞" if value > 0 else "-∞"
+    return f"{value:.3g}"
+
+
+def _html_table(table: _Table) -> str:
+    head = "".join(f"<th>{html.escape(cell)}</th>" for cell in table.header)
+    lines = [f"<table><thead><tr>{head}</tr></thead><tbody>"]
+    for i, row in enumerate(table.rows):
+        cells = []
+        for j, cell in enumerate(row):
+            tone = table.shade[i][j] if table.shade else None
+            style = "" if tone is None else f' style="background:{_tone(tone)}"'
+            cells.append(f"<td{style}>{html.escape(cell)}</td>")
+        lines.append("<tr>" + "".join(cells) + "</tr>")
+    lines.append("</tbody></table>")
+    return "\n".join(lines)
+
+
+def _tone(value: float) -> str:
+    """A cell's background: blue for better, orange for worse, clear at zero."""
+    strength = min(abs(value) / SHADE_AT, 1.0) * 0.55
+    hue = "42, 120, 214" if value > 0 else "217, 95, 14"
+    return f"rgba({hue}, {strength:.2f})"
+
+
+def _chart(labels: list[str], running: list[float], read: int) -> str:
+    """The running gain as a line: the windows the read used, then, past a marker,
+    the windows that came after.
+    """
+    width, height, pad = 640, 220, 36
+    values = [0.0, *running]
+    low, high = min(values), max(values)
+    span = (high - low) or 1.0
+    step = (width - 2 * pad) / max(len(values) - 1, 1)
+
+    def at(i: int, value: float) -> tuple[float, float]:
+        return pad + i * step, height - pad - (value - low) / span * (height - 2 * pad)
+
+    points = [at(i, v) for i, v in enumerate(values)]
+    before = " ".join(f"{x:.1f},{y:.1f}" for x, y in points[: read + 1])
+    after = " ".join(f"{x:.1f},{y:.1f}" for x, y in points[read:])
+    zero = at(0, 0.0)[1]
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" role="img" '
+        'aria-label="Running gain of the nominated combination over the reference">',
+        f'<line class="axis" x1="{pad}" y1="{zero:.1f}" x2="{width - pad}" '
+        f'y2="{zero:.1f}"/>',
+        f'<polyline class="read" points="{before}"/>',
+    ]
+    if read < len(running):
+        x = points[read][0]
+        parts += [
+            f'<line class="mark" x1="{x:.1f}" y1="{pad / 2}" x2="{x:.1f}" '
+            f'y2="{height - pad}"/>',
+            f'<text x="{x + 6:.1f}" y="{pad / 2 + 10}">after the read</text>',
+            f'<polyline class="later" points="{after}"/>',
+        ]
+    x, y = points[-1]
+    parts += [
+        f'<text x="{x - 4:.1f}" y="{y - 8:.1f}" text-anchor="end">'
+        f"{_n(values[-1])}</text>",
+        f'<text x="{pad}" y="{height - 10}">{html.escape(labels[0])}</text>',
+        f'<text x="{width - pad}" y="{height - 10}" text-anchor="end">'
+        f"{html.escape(labels[-1])}</text>",
+        "</svg>",
+        '<p class="caption">Running gain of the nominated combination over the '
+        "reference, weighted by days.</p>",
+    ]
+    return "\n".join(parts)
+
+
+_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root {{ color-scheme: light dark; --ink: #1b1f24; --soft: #5b6470; --line: #d6dae0;
+  --page: #ffffff; --blue: #2a78d6; --orange: #d95f0e; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --ink: #e6e9ee; --soft: #9aa3ae;
+  --line: #3a4048; --page: #16181c; --blue: #6aa9f0; --orange: #f08c4a; }} }}
+body {{ font: 15px/1.5 system-ui, sans-serif; color: var(--ink);
+  background: var(--page); max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }}
+h1 {{ font-size: 1.5rem; }} h2 {{ font-size: 1.15rem; margin-top: 2rem; }}
+p {{ max-width: 46rem; }} .caption {{ color: var(--soft); font-size: 0.85rem; }}
+table {{ border-collapse: collapse; margin: 0.75rem 0 1.25rem; font-size: 0.9rem; }}
+th, td {{ border-bottom: 1px solid var(--line); padding: 0.3rem 0.7rem;
+  text-align: right; font-variant-numeric: tabular-nums; }}
+th:first-child, td:first-child {{ text-align: left; }}
+th {{ color: var(--soft); font-weight: 600; }}
+svg {{ max-width: 100%; height: auto; }}
+svg text {{ fill: var(--soft); font-size: 11px; }}
+svg .axis {{ stroke: var(--line); stroke-width: 1; }}
+svg .mark {{ stroke: var(--soft); stroke-width: 1; stroke-dasharray: 3 3; }}
+svg polyline {{ fill: none; stroke-width: 2; stroke-linejoin: round; }}
+svg .read {{ stroke: var(--blue); }} svg .later {{ stroke: var(--orange); }}
+</style>
+</head>
+<body>
+{body}
+</body>
+</html>
+"""
