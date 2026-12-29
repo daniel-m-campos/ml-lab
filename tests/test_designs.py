@@ -1,0 +1,152 @@
+"""Designs whose resolution and aliases are known from the standard tables."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from ml_lab.designs import Column, add_factor, added, fold_over, fraction
+from ml_lab.identity import Refused
+
+
+def _plain(names: str) -> list[Column]:
+    return [Column(name) for name in names]
+
+
+@pytest.mark.parametrize(
+    ("names", "runs", "resolution"),
+    [
+        ("abc", 4, 3),
+        ("abcd", 8, 4),
+        ("abcde", 16, 5),
+        ("abcdef", 16, 4),
+        ("abcdefg", 8, 3),
+        ("abcdefgh", 16, 4),
+        ("abcdefghij", 32, 4),
+        ("abc", None, 5),
+    ],
+)
+def test_fraction_reaches_the_tabled_resolution(names, runs, resolution):
+    design = fraction(_plain(names), runs)
+
+    assert design.resolution == resolution
+    assert len(design.signs) == (runs or 2 ** len(names))
+
+
+def test_reference_is_a_factorial_run_when_every_factor_is_categorical():
+    design = fraction(_plain("abcdef"), 16)
+
+    assert not design.centre
+    assert len(design.levels) == 16
+    assert (design.levels[design.reference] == 0).all()
+
+
+def test_numeric_factor_adds_the_reference_as_a_centre_run():
+    columns = [Column("depth", numeric=True), Column("rate", numeric=True)]
+
+    design = fraction([*columns, Column("encoder")], 4)
+
+    assert design.centre and design.reference == 0
+    assert len(design.levels) == 5
+    assert set(design.levels[1:, 0].tolist()) == {-1, 1}
+
+
+def test_every_main_effect_is_a_balanced_contrast():
+    design = fraction(_plain("abcdefg"), 8)
+
+    assert (design.signs.sum(axis=0) == 0).all()
+    gram = design.signs.T.astype(int) @ design.signs
+    assert (gram == 8 * np.eye(7, dtype=int)).all()
+
+
+def test_alias_report_names_what_shares_a_contrast():
+    aliases = fraction(_plain("abc"), 4).aliases()
+
+    assert aliases.mains == {"a": ("b:c",), "b": ("a:c",), "c": ("a:b",)}
+    assert fraction(_plain("abcd"), 8).aliases().pairs == (
+        ("a:b", "c:d"),
+        ("a:c", "b:d"),
+        ("a:d", "b:c"),
+    )
+
+
+def test_full_fold_over_clears_main_effects_of_interactions():
+    design = fraction(_plain("abcdefg"), 8)
+
+    folded = fold_over(design)
+
+    assert design.resolution == 3 and folded.resolution == 4
+    assert len(added(design, folded)) == 8
+
+
+def test_fold_on_one_factor_clears_its_interactions():
+    design = fraction(_plain("abcdefg"), 8)
+
+    aliases = fold_over(design, "a").aliases()
+
+    assert aliases.mains["a"] == ()
+    assert all(len(g) == 1 for g in aliases.pairs if g[0].startswith("a:"))
+
+
+def test_added_factor_keeps_earlier_runs_at_its_reference():
+    design = fraction(_plain("abcde"), 16)
+
+    grown = add_factor(design, Column("new"))
+
+    new = added(design, grown)
+    assert grown.resolution == 5
+    assert new.shape == (16, 6) and (new[:, 5] == 1).all()
+    assert (grown.levels[:16, 5] == 0).all()
+
+
+@pytest.mark.parametrize(("options", "counts"), [(2, [4, 2, 2]), (3, [2, 2, 2, 2])])
+def test_several_options_stay_clear_of_the_other_factors(options, counts):
+    design = fraction([Column("method", options=options), *_plain("ab")], 8)
+
+    levels = design.factorial
+    assert np.bincount(levels[:, 0]).tolist() == counts
+    for level in range(options + 1):
+        inside = levels[levels[:, 0] == level, 1:]
+        assert (inside.mean(axis=0) == 0.5).all()
+
+
+def test_whole_plot_factor_repeats_the_fraction_inside_each_level():
+    design = fraction([Column("features", whole=True), *_plain("abc")], 4)
+
+    levels = design.factorial
+    assert len(levels) == 8
+    low, high = levels[levels[:, 0] == 0, 1:], levels[levels[:, 0] == 1, 1:]
+    assert low.tolist() == high.tolist()
+    assert design.aliases().mains["features"] == ()
+
+
+def test_markdown_states_runs_resolution_and_aliases():
+    text = fraction(_plain("abc"), 4).markdown()
+
+    assert "4 runs over 3 factors, resolution III." in text
+    assert "- a with b:c" in text
+    assert "| 0 (reference) | reference | reference | reference |" in text
+
+
+@pytest.mark.parametrize(
+    ("columns", "runs", "message"),
+    [
+        ([Column("a")], None, "at least two factors"),
+        ([Column("a"), Column("a")], None, "each named once"),
+        ([Column("a", options=4), Column("b")], None, "one to 3 options"),
+        (_plain("abc"), 6, "power of two"),
+        (_plain("abcdefgh"), 8, "do not fit 8 runs"),
+        ([Column("a", whole=True), Column("b", whole=True)], None, "whole-plot"),
+    ],
+)
+def test_fraction_refuses_what_it_cannot_lay_out(columns, runs, message):
+    with pytest.raises(Refused, match=message):
+        fraction(columns, runs)
+
+
+def test_runs_that_are_no_regular_fraction_have_no_alias_report():
+    design = fraction(_plain("abc"), None)
+    ragged = type(design)(design.columns, design.signs[:6])
+
+    with pytest.raises(Refused, match="overlap in part"):
+        ragged.aliases()
