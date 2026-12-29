@@ -177,6 +177,43 @@ def evaluations(dataset: str) -> list[Evaluation]:
 - **"folds train on labels revealed after their test range starts"**: the embargo is shorter than the reveal lag; the message says how many more timestamps to purge.
 - **"a month is whole or dropped"**: the last month runs past the data; set `end=` or use `unit="day"`.
 
+## A study as batches
+
+With a clock, a study can run as one record that grows. Every run is scored on every walk-forward window, no day is held back, and a design is registered before its runs and read once. A module that exposes `batch` is a registered design:
+
+```python
+# project/screen.py
+import ml_lab
+from ml_lab.experiment import Evaluation
+from ml_lab.splits import CalendarWalkForward
+from project.experiment import ridge, scorer
+
+walk = Evaluation("toy", CalendarWalkForward("2021-05-04"), scorer, name="walk forward")
+
+batch = ml_lab.Batch(
+    name="screen",
+    question="does more shrinkage or a lagged feature help?",
+    evaluation=walk,
+    reference=ridge,                                   # shrinkage 10: the centre
+    factors=(
+        ml_lab.Factor("shrinkage", low=ridge.with_params(alpha=1.0), high=ridge.with_params(alpha=100.0)),
+        ml_lab.Factor("lagged", options=(ridge.with_params(lagged=True),)),
+    ),
+    deciding="mse",                                    # one response decides
+    spread=0.02,                                       # an effect's scatter across windows, measured
+    effects=(0.01, 0.03),                              # the effect sizes the power table prints
+    rule=ml_lab.Rule(bar=0.8, threshold=1.0),          # chosen from that table, before the run
+)
+```
+
+```
+lab register project/screen.py                        # before any run: prints the design, what it aliases and the power table
+lab run project/screen.py                             # fits the batch's pipelines under its evaluation
+lab read project/screen.py --report screen.html       # the one read, then the report; again prints the recorded read
+```
+
+The read takes each factor's effect in every window, weights the windows by days, and picks the moves that clear the threshold. It then makes that same choice again under every sign pattern of the windows, so the statistic is judged against a null that includes the choosing. The outcome is worded `nominated on all days` or `not nominated`: the combination was chosen and judged on the same days, and its test is the days that come later. When rows are appended, `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. `ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) adds a mixed model to the report as description. Rows with no time order keep the val and test ranges above.
+
 ## Run and read
 
 ```
