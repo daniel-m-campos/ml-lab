@@ -1,0 +1,141 @@
+"""The mixed model on tables whose variance components are planted."""
+
+from __future__ import annotations
+
+import pathlib
+
+import numpy as np
+import polars as pl
+import pytest
+
+from ml_lab import batches, mixed, runs
+from ml_lab.ledger import Ledger, Refused
+from tests import factored
+
+pytest.importorskip("statsmodels")
+REPO = pathlib.Path(__file__).resolve().parents[1]
+LEVELS = [(a, b, c) for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)]
+
+
+@pytest.fixture(autouse=True)
+def actor(monkeypatch):
+    monkeypatch.setenv("ML_LAB_ACTOR", "tester")
+
+
+def _planted(windows: int = 40, blocks: int = 2, seeds: int = 3) -> pl.DataFrame:
+    """Three factors: ``a`` helps by 0.5 everywhere, ``b`` not at all, ``c`` by
+    -0.3 on average with a slope that differs by 0.6 from window to window.
+    """
+    random = np.random.default_rng(3)
+    rows = []
+    for w in range(windows):
+        level, slope = random.normal(0, 1.0), random.normal(0, 0.6)
+        for block in range(blocks):
+            within = random.normal(0, 0.5)
+            for i, (a, b, c) in enumerate(LEVELS):
+                cell = random.normal(0, 0.3)
+                for seed in range(seeds):
+                    y = 0.5 * a + (slope - 0.3) * c + level + within + cell
+                    rows.append(
+                        {
+                            "combination": f"c{i}",
+                            "seed": seed,
+                            "window": f"w{w}",
+                            "block": block,
+                            "plot": "",
+                            "y": y + random.normal(0, 0.2),
+                            "a": float(a),
+                            "b": float(b),
+                            "c": float(c),
+                        }
+                    )
+    return pl.DataFrame(rows)
+
+
+def test_planted_effects_and_components_are_recovered():
+    described = mixed.describe(_planted(), ["a", "b", "c"])
+    terms = {t.name: t for t in described.terms}
+    sd = described.components
+
+    assert terms["a"].effect == pytest.approx(0.5, abs=0.03) and terms["a"].z > 10
+    assert abs(terms["b"].z) < 2.5
+    assert terms["c"].effect == pytest.approx(-0.3, abs=0.25)
+    assert sd["c by window"] == pytest.approx(0.6, rel=0.3)
+    assert sd["a by window"] < 0.1 and sd["b by window"] < 0.1
+    assert sd["cell"] == pytest.approx(0.3, rel=0.25)
+    assert sd["residual"] == pytest.approx(0.2, rel=0.1)
+    assert sd["block"] == pytest.approx(0.5, rel=0.3)
+    assert set(described.likelihoods) == set(mixed.METHODS)
+    assert described.likelihoods[described.method] == max(
+        described.likelihoods.values()
+    )
+
+
+def test_a_slope_that_differs_by_window_widens_its_standard_error():
+    terms = {t.name: t for t in mixed.describe(_planted(), ["a", "b", "c"]).terms}
+
+    assert terms["c"].se > 3 * terms["a"].se
+
+
+def test_one_block_and_one_seed_drop_the_parts_they_cannot_show():
+    frame = _planted(windows=12, blocks=1, seeds=1)
+
+    described = mixed.describe(frame, ["a", "b", "c"], pairs=[("a", "b")])
+
+    assert "block" not in described.components and "cell" not in described.components
+    assert [t.name for t in described.terms] == ["a", "b", "c", "a:b"]
+    assert "the noise between seeds" in "\\n".join(described.words())
+    assert "| a:b |" in described.markdown()
+
+
+def test_an_optimiser_that_stops_short_is_reported_and_the_better_fit_kept():
+    """On this table lbfgs reports convergence several units of log likelihood
+    short of powell, which is why two are fitted.
+    """
+    described = mixed.describe(_planted(), ["a", "b", "c"])
+
+    short = described.likelihoods["powell"] - described.likelihoods["lbfgs"]
+    assert described.method == "powell" and short > 1
+    assert not described.agreed
+    assert "did not agree" in described.markdown()
+
+
+@pytest.mark.parametrize(
+    ("frame", "kwargs", "message"),
+    [
+        (_planted(windows=2), {}, "three windows"),
+        (_planted(windows=4), {"methods": ("powell",)}, "at least two optimisers"),
+        (_planted(windows=4).drop("c"), {}, "missing \\['c'\\]"),
+    ],
+)
+def test_describe_refuses_what_it_cannot_fit(frame, kwargs, message):
+    with pytest.raises(Refused, match=message):
+        mixed.describe(frame, ["a", "b", "c"], **kwargs)
+
+
+def test_a_read_batch_is_described_by_window_and_block(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    batch = factored.batch()
+    batches.register(ledger, batch)
+    with pytest.raises(Refused, match="was not read"):
+        mixed.table(ledger, batch)
+    assert not runs.run(
+        ledger, batch.pipelines, batch.evaluation, code_root=REPO
+    ).failed
+    result = batches.read(ledger, batch)
+
+    whole = mixed.table(ledger, batch)
+    halves = mixed.table(ledger, batch, blocks=2)
+    described = mixed.fit(ledger, batch, blocks=2)
+
+    assert whole.shape == (18 * 10, 9) and halves.shape == (18 * 10 * 2, 9)
+    assert set(whole["jitter"].unique()) == {-1.0, 0.0, 1.0}
+    paired = halves.group_by(["combination", "seed", "window"]).agg(pl.col("y").mean())
+    joined = paired.join(whole, on=["combination", "seed", "window"])
+    assert np.allclose(joined["y"], joined["y_right"])
+    terms = {t.name: t for t in described.terms}
+    effects = {e.factor: e for e in result.read.effects}
+    assert terms["skip"].effect == pytest.approx(effects["skip"].mean, rel=0.05)
+    assert terms["jitter"].effect == pytest.approx(effects["jitter"].mean, rel=0.05)
+    assert terms["skip"].z < -5

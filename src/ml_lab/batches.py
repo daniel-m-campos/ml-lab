@@ -945,6 +945,28 @@ def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]
     return tuple(sorted(out, key=lambda row: (row.factor, row.level)))
 
 
+def run_scores(ledger: Ledger, batch: Batch) -> list[dict[int, dict[str, Any]]]:
+    """Per row of a read batch's design, each seed's score event: what a
+    description of the batch is built from.
+
+    Raises
+    ------
+    Refused
+        When the batch is not registered, or was not read: its scores are
+        described after the one read, not looked at before it.
+    """
+    event = _registered(ledger, batch)
+    if recorded(ledger, batch) is None:
+        raise Refused(
+            f"batch {batch.name} was not read; its runs are described after the "
+            "read, by the rule it registered"
+        )
+    runs = event["payload"]["runs"]
+    held = [p for run in runs for p in run["seeds"].values()]
+    scored = _scores(ledger, event["payload"]["evaluation"], held)
+    return [{int(seed): scored[p] for seed, p in run["seeds"].items()} for run in runs]
+
+
 def settle(
     ledger: Ledger, evaluation: Evaluation, factor: str, status: str, text: str
 ) -> str:
