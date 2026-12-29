@@ -189,7 +189,108 @@ class Sizing:
         return _markdown(self)
 
 
+@dataclasses.dataclass(frozen=True)
+class Walk:
+    """A walk-forward split sized from the pre-step's reads.
+
+    Attributes
+    ----------
+    split : CalendarWalkForward
+        The split: its first cut after ``history`` dates, a window every ``window``
+        dates, the plan's embargo purged before each cut.
+    history : int
+        The dates before the first cut: the shortest history the learning curve
+        calls affordable, or the longest window tried when none is.
+    window : int
+        The dates each window scores, and the dates between cuts: how long a fit
+        lasts by the staleness curve, since a window's models are fitted once.
+    windows : int
+        The windows the split yields over every date the dataset holds.
+    rolling : int | None
+        The train window in dates when a shorter history beat the full one.
+    """
+
+    split: CalendarWalkForward
+    history: int
+    window: int
+    windows: int
+    rolling: int | None
+
+    def markdown(self) -> str:
+        """The split in a sentence, with a warning when the windows are few."""
+        train = (
+            f"the last {self.rolling} dates"
+            if self.rolling
+            else "every date before the cut"
+        )
+        lines = [
+            f"Walk-forward: the first cut is at {self.split.first_cutoff}, after "
+            f"{self.history} dates of history. Each window scores {self.window} "
+            f"dates and its models train on {train}. That gives {self.windows} "
+            "windows over every date."
+        ]
+        if self.windows < 8:
+            lines.append(
+                f"{self.windows} windows give {2**self.windows} sign patterns and a "
+                "wide standard error. Read the power table before committing: a "
+                "shorter window gives more of them, at the price of fits that are "
+                "refitted more often than they age."
+            )
+        return "\n\n".join(lines)
+
+
 # Public Functions =====================================================================
+
+
+def walk_forward(ledger: Ledger, sizing: Sizing) -> Walk:
+    """The walk-forward split the pre-step's reads support, over all the dates.
+
+    A study read by ``ml_lab.batches`` scores every run on every window and holds
+    no dates back, so its dataset is recorded without a test or val range. The
+    pre-step's dataset has a provisional test range, which the count of windows
+    includes.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger the pre-step ran in.
+    sizing : Sizing
+        What ``prestep`` returned.
+
+    Returns
+    -------
+    Walk
+        The split and what it yields.
+
+    Raises
+    ------
+    Refused
+        When the dataset has too few dates for one window after the history.
+    """
+    rows = load(ledger, sizing.dataset)
+    if rows.ts is None:
+        raise Refused("a walk-forward split is sized in dates; the dataset has none")
+    days = np.unique(rows.ts.astype("datetime64[D]"))
+    held = sizing.split
+    history = held.train_floor or max(w.dates for w in sizing.windows)
+    history = max(history, held.rolling or 0)
+    window = held.refit_every
+    windows = (len(days) - history) // window
+    if windows < 1:
+        raise Refused(
+            f"{len(days)} dates leave no window of {window} after {history} dates "
+            "of history"
+        )
+    split = CalendarWalkForward(
+        str(days[history]),
+        unit="day",
+        step=window,
+        test_units=window,
+        embargo_timestamps=sizing.plan.embargo,
+        min_folds=min(windows, 3),
+        train_units=held.rolling,
+    )
+    return Walk(split, history, window, windows, held.rolling)
 
 
 def prestep(

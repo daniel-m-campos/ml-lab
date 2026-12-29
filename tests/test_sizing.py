@@ -84,6 +84,19 @@ def test_a_still_world_needs_history_and_never_ages(still):
     assert read.split.refit_every == 20 * 7
 
 
+def test_the_reads_size_a_walk_forward_over_every_date(still):
+    ledger, read = still
+
+    walk = sizing.walk_forward(ledger, read)
+
+    assert (walk.history, walk.window, walk.rolling) == (240, 140, None)
+    assert walk.windows == (drifting.DATES - 240) // 140
+    assert walk.split.first_cutoff == drifting.day(240)
+    assert (walk.split.step, walk.split.test_units) == (140, 140)
+    assert walk.split.train_units is None
+    assert "4 windows give 16 sign patterns" in walk.markdown()
+
+
 # A turning world: old rows mislead, and a fit ages at a known rate ====================
 
 
@@ -93,6 +106,10 @@ def test_a_turning_world_ages_at_the_planted_rate(ledger):
     assert {w.verdict(plan.tolerance) for w in read.windows} == {"gains"}
     assert read.split.rolling in plan.windows
     assert "fit on a rolling window" in read.markdown()
+    walk = sizing.walk_forward(ledger, read)
+    assert walk.split.train_units == read.split.rolling
+    assert f"train on the last {read.split.rolling} dates" in walk.markdown()
+    assert len(walk.split.folds(drifting.world(turn=TURN))) == walk.windows
     for age in read.ages:
         planted = drifting.stale_loss(TURN, 60, 20, age.dates)
         slack = 1.5 * (age.high - age.low) / 2
