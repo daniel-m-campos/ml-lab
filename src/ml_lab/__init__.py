@@ -13,6 +13,7 @@ from ml_lab.analytics import (
     predictions,
     smallest_detectable,
 )
+from ml_lab.batches import Batch, Factor, Response
 from ml_lab.dataset import Dataset, FitView, Range, Segments, load, record
 from ml_lab.experiment import (
     Evaluation,
@@ -27,6 +28,7 @@ from ml_lab.experiment import (
     rank_blend,
 )
 from ml_lab.ledger import Ledger, note
+from ml_lab.reads import Rule
 from ml_lab.splits import Fold, inner_split
 
 __version__ = importlib.metadata.version("ml-lab")
@@ -52,6 +54,11 @@ __all__ = [
     "factorial",
     "changes",
     "pipeline_fields",
+    # declaring a batch: a design registered before its runs and read once
+    "Batch",
+    "Factor",
+    "Response",
+    "Rule",
     # reading the log back
     "load",
     "predictions",
