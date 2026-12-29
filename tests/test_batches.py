@@ -1,0 +1,399 @@
+"""Batches on a world whose factors have planted effects (``tests/factored.py``)."""
+
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+
+import pytest
+
+from ml_lab import batches, runs
+from ml_lab.batches import Anchored, Factor, Response, Status
+from ml_lab.designs import add_factor
+from ml_lab.ledger import Ledger, Refused
+from ml_lab.reads import NOMINATED, Rule
+from tests import factored
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def actor(monkeypatch):
+    monkeypatch.setenv("ML_LAB_ACTOR", "tester")
+
+
+def _ledger(tmp_path_factory, name: str) -> Ledger:
+    ledger = Ledger(tmp_path_factory.mktemp(name) / "ml-lab")
+    factored.ingest(ledger)
+    return ledger
+
+
+def _run(ledger: Ledger, batch: batches.Batch, extra=()):
+    report = runs.run(
+        ledger, [*batch.pipelines, *extra], batch.evaluation, code_root=REPO
+    )
+    assert not report.failed
+    return report
+
+
+@pytest.fixture(scope="module")
+def fresh(tmp_path_factory) -> Ledger:
+    """A ledger with the dataset and no batch."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ML_LAB_ACTOR", "tester")
+        return _ledger(tmp_path_factory, "fresh")
+
+
+@pytest.fixture(scope="module")
+def screen(tmp_path_factory) -> tuple[Ledger, batches.Batch, batches.BatchRead]:
+    """The three-factor batch registered, run and read once."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ML_LAB_ACTOR", "tester")
+        ledger = _ledger(tmp_path_factory, "screen")
+        batch = factored.batch()
+        batches.register(ledger, batch)
+        _run(ledger, batch)
+        return ledger, batch, batches.read(ledger, batch)
+
+
+# Registering ========================================================================
+
+
+def test_register_records_the_design_the_rule_and_the_power_statement(screen):
+    ledger, batch, _ = screen
+
+    (held,) = ledger.sql("SELECT * FROM event_batch")
+    table = batches.power_statement(ledger, batch)
+
+    assert (held["name"], held["runs"], held["deciding"]) == ("screen", 9, "ic")
+    assert held["resolution"] == 5
+    assert [row.effect for row in table] == [0.0, 0.01, 0.03]
+    assert 0.14 < table[0].nominates < 0.26
+    assert table[0].nominates < table[1].nominates < table[2].nominates
+
+
+def test_register_records_each_factor_with_its_absolute_levels(screen):
+    ledger, _, _ = screen
+
+    rows = ledger.sql("SELECT name, status, numeric, tried, levels FROM factor_current")
+
+    assert {r["name"]: (r["status"], r["numeric"], r["tried"]) for r in rows} == {
+        "jitter": (Status.OPEN, 1, 2),
+        "skip": (Status.OPEN, 0, 1),
+        "salt": (Status.OPEN, 0, 1),
+    }
+    jitter = next(r for r in rows if r["name"] == "jitter")
+    assert jitter["levels"] == (
+        '{"-1":{"params.jitter":0.2},"1":{"params.jitter":1.0}}'
+    )
+
+
+def test_register_again_writes_nothing_and_a_changed_batch_needs_a_new_name(screen):
+    ledger, batch, _ = screen
+    before = len(ledger.events())
+
+    again = batches.register(ledger, batch)
+
+    assert len(ledger.events()) == before
+    assert again == ledger.sql("SELECT id FROM event_batch")[0]["id"]
+    changed = dataclasses.replace(batch, rule=Rule(bar=0.9))
+    with pytest.raises(Refused, match="does not change"):
+        batches.register(ledger, changed)
+
+
+def test_a_run_scored_before_its_batch_is_registered_is_refused(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "early")
+    batch = factored.batch(seeds=(), seeded=None)
+    early = batch.combinations[1]
+    runs.run(ledger, [early], batch.evaluation, code_root=REPO)
+
+    with pytest.raises(Refused, match="already have scores"):
+        batches.register(ledger, batch)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"effects": ()}, "name the effect sizes"),
+        ({"deciding": "sharpe"}, "has no direction"),
+        ({"seeded": None}, "seeds need seeded"),
+        (
+            {"factors": (Factor("jitter", low=factored.jitter.low), factored.skip)},
+            "give low and high",
+        ),
+        (
+            {"factors": (Factor("same", options=(factored.reference,)), factored.skip)},
+            "declares nothing the reference does not",
+        ),
+        (
+            {
+                "factors": (
+                    Factor(
+                        "mixed",
+                        low=factored.reference.with_params(jitter=0.2),
+                        high=factored.reference.with_params(salt=1),
+                    ),
+                    factored.skip,
+                )
+            },
+            "moves the same fields both ways",
+        ),
+        ({"rule": Rule(together=6)}, "too few to reach a bar"),
+    ],
+)
+def test_register_refuses_a_batch_it_cannot_stand_behind(fresh, fields, message):
+    with pytest.raises(Refused, match=message):
+        batches.register(fresh, factored.batch(**fields))
+
+
+def test_register_refuses_a_design_over_other_factors(fresh):
+    batch = factored.batch()
+    other = factored.batch(factors=(factored.jitter, factored.skip)).layout
+
+    with pytest.raises(Refused, match="the design is over"):
+        batches.register(fresh, dataclasses.replace(batch, design=other))
+
+
+# Reading ============================================================================
+
+
+def test_a_batch_is_not_read_before_it_is_registered_or_run(fresh):
+    batch = factored.batch(name="unrun")
+
+    with pytest.raises(Refused, match="is not registered"):
+        batches.read(fresh, batch)
+    batches.register(fresh, batch)
+    with pytest.raises(Refused, match="have no score"):
+        batches.read(fresh, batch)
+    assert batches.recorded(fresh, batch) is None
+    assert batches.fitted(fresh, batch) is None
+
+
+def test_read_finds_the_planted_effects_and_nominates_on_all_days(screen):
+    _, _, result = screen
+    effects = {e.factor: e for e in result.read.effects}
+
+    assert effects["jitter"].t < -2 and effects["skip"].t < -5
+    assert result.read.chosen["jitter"] == -1 and result.read.chosen["skip"] == 0
+    assert result.read.nominated and result.read.outcome == NOMINATED
+    assert result.levels["jitter"] == "0.2" and result.levels["skip"] == "reference"
+    assert len(result.labels) == 10 and set(result.days) == {60}
+
+
+def test_read_describes_every_response_and_the_noise(screen):
+    _, _, result = screen
+
+    assert set(result.grid.effects) == {"ic", "money"}
+    assert result.grid.cells == 6 and 1 <= result.grid.clear <= 6
+    assert result.grid.by_chance < result.grid.clear
+    assert result.seed_sd is not None and result.seed_sd > 0
+    assert result.read.curvature is not None
+    assert result.copies == () and result.anchors == ()
+
+
+def test_a_batch_is_read_once_and_the_read_is_kept(screen):
+    ledger, batch, result = screen
+
+    with pytest.raises(Refused, match="was read already: nominated on all days"):
+        batches.read(ledger, batch)
+    kept = batches.recorded(ledger, batch)
+
+    assert kept is not None and kept.at is not None
+    assert kept.read.chosen == result.read.chosen
+    assert kept.read.statistic == result.read.statistic
+    assert kept.read.effects[0].by_window.tolist() == (
+        result.read.effects[0].by_window.tolist()
+    )
+    assert batches.looks(ledger, batch.evaluation) == [
+        {
+            "batch": "screen",
+            "at": kept.at,
+            "actor": "tester",
+            "bar": 0.8,
+            "outcome": NOMINATED,
+        }
+    ]
+    assert (result.looks, result.false_expected) == (1, pytest.approx(0.2))
+
+
+def test_the_combination_as_fitted_is_read_beside_its_prediction(screen):
+    ledger, batch, result = screen
+
+    own = batches.fitted(ledger, batch)
+
+    assert result.read.row is not None
+    assert own is not None and own.predicted == result.read.predicted
+    assert own.gain.mean > 0 and own.gain.t > 2
+    assert len(own.gain.by_window) == 10
+
+
+def test_views_list_every_run_with_its_levels_and_scores(screen):
+    ledger, _, _ = screen
+
+    runs_listed = ledger.sql("SELECT * FROM batch_run ORDER BY row, seed")
+    scores = ledger.sql("SELECT COUNT(*) AS n FROM run_table WHERE metric = 'ic'")
+    (read,) = ledger.sql("SELECT * FROM event_read")
+
+    assert len(runs_listed) == 18
+    assert runs_listed[0]["levels"] == '{"jitter":0,"skip":0,"salt":0}'
+    assert runs_listed[2]["said"] == (
+        '{"jitter":"0.2","skip":"reference","salt":"reference"}'
+    )
+    assert scores == [{"n": 180}]
+    assert (read["batch_name"], read["outcome"], read["looks"]) == (
+        "screen",
+        NOMINATED,
+        1,
+    )
+
+
+def test_a_changed_batch_is_not_read_under_the_registered_name(screen):
+    ledger, batch, _ = screen
+
+    with pytest.raises(Refused, match="declares other runs"):
+        batches.recorded(ledger, dataclasses.replace(batch, seeds=(1, 2, 3)))
+
+
+# A second batch on the same days ====================================================
+
+
+def test_a_later_batch_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "grown")
+    first = factored.batch(
+        name="first", factors=(factored.skip, factored.salt), responses=()
+    )
+    batches.register(ledger, first)
+    _run(ledger, first)
+    batches.read(ledger, first)
+    still = Factor("still", options=(factored.reference.with_params(jitter=0.0),))
+    second = factored.batch(
+        name="second",
+        factors=(factored.skip, factored.salt, still),
+        design=add_factor(first.layout, still.column),
+        responses=(Response("ic"), Response("money", "payoff per date", fixed=True)),
+    )
+
+    with pytest.raises(Refused, match="names no anchors"):
+        batches.register(ledger, second)
+    anchored = dataclasses.replace(second, anchors=tuple(first.pipelines[:2]))
+    batches.register(ledger, anchored)
+    carried = ledger.sql(
+        "SELECT DISTINCT row, carried FROM batch_run WHERE batch_name = 'second'"
+    )
+    assert [r["carried"] for r in sorted(carried, key=lambda r: r["row"])] == (
+        [1] * 4 + [0] * 4
+    )
+
+    assert {a.state for a in batches.anchors(ledger, anchored)} == {Anchored.PENDING}
+    with pytest.raises(Refused, match="anchors do not reproduce"):
+        batches.read(ledger, anchored)
+
+    factored.SCALE[0] = 1.5
+    try:
+        _run(ledger, anchored)
+    finally:
+        factored.SCALE[0] = 1.0
+    moved = batches.anchors(ledger, anchored)
+    assert {a.state for a in moved} == {Anchored.DIFFERS}
+    assert "2020-10-27" in moved[0].detail
+    with pytest.raises(Refused, match="differs"):
+        batches.read(ledger, anchored)
+
+
+def test_anchors_that_reproduce_let_the_batch_be_read(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "anchored")
+    first = factored.batch(name="first", factors=(factored.skip, factored.salt))
+    batches.register(ledger, first)
+    _run(ledger, first)
+    batches.read(ledger, first)
+    still = Factor("still", options=(factored.reference.with_params(jitter=0.0),))
+    second = factored.batch(
+        name="second",
+        factors=(factored.skip, factored.salt, still),
+        design=add_factor(first.layout, still.column),
+        responses=(Response("ic"), Response("money", "payoff per date", fixed=True)),
+        anchors=tuple(first.pipelines[:2]),
+    )
+    batches.register(ledger, second)
+
+    report = _run(ledger, second)
+    result = batches.read(ledger, second)
+
+    assert report.fits_computed == 10 * (8 + 2)
+    assert {a.state for a in result.anchors} == {Anchored.REPRODUCED}
+    assert (result.looks, result.false_expected) == (2, pytest.approx(0.4))
+    assert result.fixed == ("money",) and result.grid.cells == 3
+    assert set(result.grid.effects) == {"ic", "money"}
+    assert len(result.copies) == 4 and all("still=0.0" in c for c in result.copies)
+    assert [look["batch"] for look in batches.looks(ledger, second.evaluation)] == [
+        "first",
+        "second",
+    ]
+
+
+def test_a_combination_the_design_did_not_run_is_fitted_after_the_read(
+    tmp_path_factory,
+):
+    """In the half fraction the salt's contrast is also the interaction of the other
+    two, which is real here, so the salt is nominated and its own fit shows nothing.
+    """
+    ledger = _ledger(tmp_path_factory, "half")
+    calm = Factor("calm", options=(factored.reference.with_params(jitter=0.2),))
+    batch = factored.batch(
+        name="half",
+        factors=(calm, factored.skip, factored.salt),
+        runs=4,
+        rule=Rule(threshold=2.0),
+    )
+    batches.register(ledger, batch)
+    _run(ledger, batch)
+
+    result = batches.read(ledger, batch)
+
+    assert batch.layout.aliases().mains["salt"] == ("calm:skip",)
+    assert result.read.chosen == {"calm": 0, "skip": 0, "salt": 1}
+    assert result.read.row is None and batches.fitted(ledger, batch) is None
+    chosen = list(batch.nominated(result.read.chosen).values())
+    _run(ledger, batch, chosen)
+    own = batches.fitted(ledger, batch)
+    assert own is not None and own.predicted > 0.01
+    assert abs(own.gain.mean) < own.predicted / 2
+
+
+# The registry =======================================================================
+
+
+def test_options_tried_are_counted_and_a_factor_is_settled(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "registry")
+    first = factored.batch(name="first", factors=(factored.skip, factored.salt))
+    batches.register(ledger, first)
+    _run(ledger, first)
+    batches.read(ledger, first)
+    wide = factored.batch(
+        name="wide",
+        factors=(factored.skip, factored.other_salts),
+        anchors=(first.pipelines[0],),
+    )
+
+    batches.register(ledger, wide)
+    batches.settle(ledger, wide.evaluation, "skip", Status.REFERENCE, "much worse")
+
+    current = {
+        r["name"]: (r["status"], r["tried"], r["text"])
+        for r in ledger.sql("SELECT * FROM factor_current")
+    }
+    assert current["salt"][:2] == (Status.OPEN, 3)
+    assert current["skip"] == (Status.REFERENCE, 1, "much worse")
+    with pytest.raises(Refused, match="settle takes a factor registered"):
+        batches.settle(ledger, wide.evaluation, "depth", Status.OPEN, "new")
+    with pytest.raises(Refused, match="settle takes a factor registered"):
+        batches.settle(ledger, wide.evaluation, "skip", "done", "why")
+
+
+def test_seed_spread_is_a_floor_from_seed_noise_alone():
+    batch = factored.batch()
+
+    assert batches.seed_spread(0.04, batch) == pytest.approx(0.04 * (2 / 8) ** 0.5)
+    twin = dataclasses.replace(factored.jitter, name="twin")
+    plain = factored.batch(factors=(factored.jitter, twin), seeds=(1,))
+    assert batches.seed_spread(0.04, plain) == pytest.approx(0.04 / 2)
