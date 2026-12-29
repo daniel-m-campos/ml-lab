@@ -9,7 +9,15 @@ import pytest
 
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.identity import Refused
-from ml_lab.reads import NOMINATED, NOT_NOMINATED, Rule, power, power_markdown, read
+from ml_lab.reads import (
+    NOMINATED,
+    NOT_NOMINATED,
+    Rule,
+    grid,
+    power,
+    power_markdown,
+    read,
+)
 
 DAYS = (21, 21, 21, 21, 21, 21, 21, 21)
 
@@ -272,3 +280,21 @@ def test_read_refuses_values_of_another_shape():
 def test_power_refuses_a_spread_it_cannot_simulate():
     with pytest.raises(Refused, match="positive spread"):
         power(_plain("ab"), 8, 0.0, [1.0], Rule())
+
+
+def test_grid_reads_every_response_and_counts_the_cells_chance_would_clear():
+    design = fraction(_plain("abcdef"), 16)
+    random = np.random.default_rng(4)
+    values = {
+        "profit": _planted(design, {"a": 1.0}, noise=0.3),
+        "cost": _planted(design, {"a": 1.0}, noise=0.3, seed=1),
+        **{f"noise{i}": random.standard_normal((16, 8)) for i in range(4)},
+    }
+
+    table = grid(design, values, DAYS, Rule(), {"cost": "min"})
+
+    assert table.cells == 36
+    assert table.effects["profit"][0].t > 2 and table.effects["cost"][0].t < -2
+    assert 2 <= table.clear < 10
+    assert 1.5 < table.by_chance < 5
+    assert 0 < table.share <= 1

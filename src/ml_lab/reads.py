@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -186,6 +186,39 @@ class Power:
     passengers: float
 
 
+@dataclasses.dataclass(frozen=True, eq=False)
+class Grid:
+    """Every factor's effect on every registered response, as description.
+
+    One response decides; the rest are read to understand what moved. A cell is one
+    effect on one response.
+
+    Attributes
+    ----------
+    effects : dict[str, tuple[Effect, ...]]
+        Per response, its effects in the order of ``Read.effects``, signed so that
+        positive is better by that response's direction.
+    level : float
+        The size of ``t`` a cell is counted from.
+    clear : int
+        The cells at or past ``level``.
+    cells : int
+        The cells counted.
+    by_chance : float
+        The count expected with nothing true: the mean over the sign-flip null,
+        which keeps the responses' correlation.
+    share : float
+        The share of the null with at least ``clear`` cells.
+    """
+
+    effects: dict[str, tuple[Effect, ...]]
+    level: float
+    clear: int
+    cells: int
+    by_chance: float
+    share: float
+
+
 # Public Functions ===================================================================
 
 
@@ -265,6 +298,79 @@ def read(
         curvature=_curvature(design, signed, weights, contrasts, moves),
         spread=float(np.sqrt(by_window.var(axis=0, ddof=1).mean())),
         outcome=NOMINATED if nominated else NOT_NOMINATED,
+    )
+
+
+def grid(
+    design: Design,
+    values: Mapping[str, np.ndarray],
+    days: Sequence[float] | np.ndarray,
+    rule: Rule,
+    directions: Mapping[str, str],
+    level: float = 2.0,
+) -> Grid:
+    """Every factor's effect on every response, and how many would look clear by
+    chance.
+
+    Parameters
+    ----------
+    design : Design
+        The design that was run.
+    values : Mapping[str, np.ndarray]
+        Per response, what ``read`` takes: shape ``(runs, windows)``.
+    days : Sequence[float] | np.ndarray
+        The scored days of each window.
+    rule : Rule
+        The rule, for its sign patterns.
+    directions : Mapping[str, str]
+        Per response, ``"max"`` or ``"min"``; a response without one reads as
+        ``"max"``.
+    level : float, optional
+        The size of ``t`` a cell is counted from.
+
+    Returns
+    -------
+    Grid
+        The effects per response, the cells at or past ``level``, and that count's
+        null.
+
+    Raises
+    ------
+    Refused
+        As ``read`` refuses, for any response.
+    """
+    weights = np.asarray(days, dtype=np.float64)
+    contrasts, moves = _contrasts(design)
+    signs = _patterns(len(weights), rule)
+    effects: dict[str, tuple[Effect, ...]] = {}
+    counts = np.zeros(len(signs))
+    for name, table in values.items():
+        table = np.asarray(table, dtype=np.float64)
+        _refuse_shape(design, table, weights, rule)
+        signed = table if directions.get(name, "max") == "max" else -table
+        by_window = (contrasts @ signed).T
+        mean, se = _moments(by_window[None] * signs[:, :, None], weights)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = np.where(se > 0, mean / se, np.where(mean == 0, 0.0, np.inf))
+        counts += (np.abs(t) >= level).sum(axis=1)
+        effects[name] = tuple(
+            Effect(
+                move.factor,
+                move.level,
+                float(mean[0, c]),
+                float(se[0, c]),
+                _ratio(float(mean[0, c]), float(se[0, c])),
+                by_window[:, c],
+            )
+            for c, move in enumerate(moves)
+        )
+    return Grid(
+        effects=effects,
+        level=level,
+        clear=int(counts[0]),
+        cells=len(values) * len(moves),
+        by_chance=float(counts.mean()),
+        share=float((counts >= counts[0]).mean()),
     )
 
 
