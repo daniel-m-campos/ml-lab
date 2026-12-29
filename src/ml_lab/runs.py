@@ -26,6 +26,7 @@ import numpy as np
 
 from ml_lab import formats, identity, provenance
 from ml_lab.dataset import (
+    lineage,
     load,
     resolve,
 )
@@ -225,6 +226,7 @@ def run(
         log,
         dry,
         set() if planned is None else planned,
+        lineage=lineage(ledger, evaluation.dataset_id),
     )
     for pipeline in pipelines:
         if not dry:

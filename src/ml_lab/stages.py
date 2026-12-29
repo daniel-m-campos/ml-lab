@@ -102,6 +102,18 @@ class RunContext:
     features: dict[str, FeatureSet] = dataclasses.field(default_factory=dict)
     stages: dict[str, Stage] = dataclasses.field(default_factory=dict)
     prepared: dict[str, Any] = dataclasses.field(default_factory=dict)
+    lineage: tuple[tuple[str, int], ...] = ()
+
+    def home(self, rows: int) -> str:
+        """The dataset a computation that reads the first ``rows`` rows is keyed by:
+        the oldest dataset this one extends that holds them all, else this one. Work
+        keyed by an ancestor is the ancestor's own, so rows appended later refit
+        nothing fitted before.
+        """
+        for ancestor, held in self.lineage:
+            if held >= rows:
+                return ancestor
+        return self.evaluation.dataset_id
 
     def stage(self, pipeline: Pipeline) -> Stage:
         """The run's one stage per pipeline id, so a shared member fits once."""
@@ -160,7 +172,8 @@ class Stage:
     def _fit(self, fold: Fold, index: int) -> str:
         train = [list(seg) for seg in fold.train]
         member_fits = [m.fit(fold, index) for m in self.members]
-        columns_id = self.features.columns_id()
+        home = self.run.home(max(hi for _, hi in fold.train))
+        columns_id = self.features.columns_id(home)
         retracted = self._retractions()
         if self.pipeline.stateless:
             return identity.content_hash(
@@ -178,7 +191,7 @@ class Stage:
         )
         fit_id = identity.content_hash(
             {
-                "dataset": self.run.evaluation.dataset_id,
+                "dataset": home,
                 "pipeline": self.pipeline.fit_declaration,
                 "train": train,
                 "code_keys": self.stage_keys["fit"],
@@ -277,17 +290,21 @@ class Stage:
     ) -> str:
         """The prediction id over ``rows``: the fold's test range, or with ``train`` a
         block of an out-of-fold cut, seen with every column blank outside ``train``
-        as a learned blend's fit sees it.
+        as a learned blend's fit sees it. A range that reads rows the oldest dataset
+        of the lineage does not hold names the dataset that first held them, since a
+        fit keyed by an ancestor may predict rows appended in more than one way.
         """
         member_fits = [m.fit(fold, index) for m in self.members]
         member_preds = [
             m.predictions(f, fold, index, rows, train)
             for m, f in zip(self.members, member_fits, strict=True)
         ]
+        read = self.run.home(rows[1])
         raw_id = identity.content_hash(
             {
                 "fit": fit_id,
                 "range": list(rows),
+                **({"dataset": read} if read != self.run.home(0) else {}),
                 "predict": self.pipeline.predict,
                 "code_keys": self.stage_keys["predict"],
                 "env_lock": identity.bytes_hash(self.locks["predict"].encode()),
