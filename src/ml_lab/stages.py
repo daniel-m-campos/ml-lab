@@ -30,6 +30,7 @@ Examples
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -495,6 +496,31 @@ class HeldBack:
 
 
 @dataclasses.dataclass(frozen=True)
+class SameRecipe:
+    """The reference's seeds split in two and read as if the halves were two
+    treatments, so that anything the read finds is false.
+
+    Attributes
+    ----------
+    seeds : int
+        The reference's seeds the splits were made from.
+    splits : int
+        The splits read.
+    nominated : float
+        The share of them the stage's rule nominated.
+    expected : float
+        The share the rule nominates on one factor with nothing true, by
+        simulation: what ``nominated`` should be near. The splits share seeds, so
+        ``nominated`` is a rough figure.
+    """
+
+    seeds: int
+    splits: int
+    nominated: float
+    expected: float
+
+
+@dataclasses.dataclass(frozen=True)
 class Carried:
     """One factor's effect in two stages, to see whether it carried over a move of
     the reference.
@@ -605,6 +631,8 @@ _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
 the simulation is seeded, so the same inputs give the same table.
 """
 FOLDS = (5, 10, 20)
+SPLITS = 200
+"""The most ways the reference's seeds are split in two by ``same_recipe``."""
 """The fold counts a stage without a clock is shown its power at."""
 HELD_BACK = "held-back"
 PESSIMISTIC = 0.3
@@ -1318,6 +1346,55 @@ def checked(ledger: Ledger, stage: Stage) -> HeldBack | None:
     held = seen[-1]
     names = [f.name for f in dataclasses.fields(HeldBack)]
     return HeldBack(**{n: held[n] for n in names} | {"before": _in(held["before"])})
+
+
+def same_recipe(ledger: Ledger, stage: Stage) -> SameRecipe | None:
+    """How often the stage's rule nominates when nothing is true, measured on the
+    stage's own data: an A/A check.
+
+    The reference's seeds are split into two halves in up to ``SPLITS`` ways. The
+    halves are the same recipe, so each split is read as a design of one factor
+    whose effect is false by construction, with the real learner, the real blocks
+    and whatever dependence they have. It reads only the reference's scores, which
+    no choice depends on, and writes nothing.
+
+    Returns
+    -------
+    SameRecipe | None
+        The share of splits nominated beside the share the rule expects; None
+        before the read or with fewer than four seeds of the reference.
+
+    Raises
+    ------
+    Refused
+        When the stage is not registered.
+    """
+    result = recorded(ledger, stage)
+    seeds = list(stage.replicates[stage.layout.reference].values())
+    if result is None or len(seeds) < 4:
+        return None
+    scored = _scores(ledger, result.evaluation, [p.id for p in seeds])
+    if any(p.id not in scored for p in seeds):
+        return None
+    rule = Rule(**_registered(ledger, stage)["payload"]["rule"])
+    table = _table(
+        scored, [[p.id for p in seeds]], stage.deciding, result.labels, stage.name
+    )[0]
+    half = len(seeds) // 2
+    every = [
+        pair for pair in itertools.combinations(range(2 * half), half) if 0 in pair
+    ]
+    random = np.random.default_rng(rule.seed)
+    if len(every) > SPLITS:
+        every = [every[i] for i in random.choice(len(every), SPLITS, replace=False)]
+    design = Design((Column("same"),), np.array([[-1], [1]], dtype=np.int8))
+    hits = 0
+    for pair in every:
+        rest = [k for k in range(2 * half) if k not in pair]
+        values = np.vstack([table[list(pair)].mean(axis=0), table[rest].mean(axis=0)])
+        hits += reads.read(design, values, result.days, rule).nominated
+    expected = reads.power(design.columns, len(result.days), 1.0, (), rule)[0]
+    return SameRecipe(len(seeds), len(every), hits / len(every), expected.nominates)
 
 
 def carried(ledger: Ledger, earlier: Stage, later: Stage) -> tuple[Carried, ...]:

@@ -705,3 +705,28 @@ def test_a_later_stage_carries_what_the_last_read_measured(tmp_path_factory):
     expected = max(noise.average, 0.0) + within * reads.reach(later.layout)
     assert power["spread"] == pytest.approx(expected**0.5)
     assert power["spread"] != pytest.approx(result.read.spread)
+
+
+# The same recipe against itself =====================================================
+
+
+def test_the_reference_read_against_itself_nominates_at_the_rules_rate(
+    tmp_path_factory,
+):
+    ledger = Ledger(tmp_path_factory.mktemp("same") / "ml-lab")
+    factored.ingest(ledger)
+    stage = factored.stage(reference_seeds=(1, 2, 3, 4, 5, 6, 7, 8))
+    stages.register(ledger, stage)
+    assert stages.same_recipe(ledger, stage) is None
+    _run(ledger, stage)
+    stages.read(ledger, stage)
+    before = len(ledger.events())
+
+    found = stages.same_recipe(ledger, stage)
+    text = reports.report(ledger, stage, model=False).markdown()
+
+    assert found is not None and len(ledger.events()) == before
+    assert (found.seeds, found.splits) == (8, 35)
+    assert found.expected == pytest.approx(0.2, abs=0.05)
+    assert found.nominated <= 0.6
+    assert "The same recipe against itself: the reference's 8 seeds" in text

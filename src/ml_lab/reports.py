@@ -28,7 +28,15 @@ from ml_lab import analytics, mixed, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.mixed import Mixed
 from ml_lab.reads import Effect
-from ml_lab.stages import Carried, Fitted, Forward, HeldBack, Stage, StageRead
+from ml_lab.stages import (
+    Carried,
+    Fitted,
+    Forward,
+    HeldBack,
+    SameRecipe,
+    Stage,
+    StageRead,
+)
 from ml_lab.terms import MAIN, QUADRATIC
 
 SHADE_AT = 4.0
@@ -65,6 +73,8 @@ class Report:
         The nominated treatment's own result, once it is scored.
     held : HeldBack | None
         The nomination on the rows the dataset held back, once checked.
+    same : SameRecipe | None
+        The reference's seeds read against themselves, when it has four or more.
     forward : Forward | None
         The nomination on windows that came after the read, once there are any.
     model : Mixed | None
@@ -83,6 +93,7 @@ class Report:
     carried: tuple[Carried, ...]
     looks: list[dict[str, Any]]
     held: HeldBack | None = None
+    same: SameRecipe | None = None
 
     def markdown(self) -> str:
         """The report as markdown."""
@@ -173,6 +184,7 @@ def report(
         carried=stages.carried(ledger, earlier, stage) if earlier else (),
         looks=stages.looks(ledger, stage.evaluation),
         held=stages.checked(ledger, stage),
+        same=stages.same_recipe(ledger, stage),
     )
 
 
@@ -552,6 +564,16 @@ def _noise(report: Report) -> _Section:
             f"Seeds that predict identically, so their replicates are one treatment "
             f"counted several times: {', '.join(held.copies)}. The seed reaches "
             "nothing random in these treatments."
+        )
+    same = report.same
+    if same is not None:
+        text.append(
+            f"The same recipe against itself: the reference's {same.seeds} seeds "
+            f"were split in two {same.splits} ways and each split read by this "
+            f"stage's rule. {same.nominated:.0%} were nominated, where the rule "
+            f"expects {same.expected:.0%} with nothing true. The splits share "
+            "seeds, so the figure is rough; one far above the expected share says "
+            "the windows are not as independent as the null takes them to be."
         )
     noise = held.components
     if noise is None:
