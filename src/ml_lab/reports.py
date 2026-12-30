@@ -28,6 +28,7 @@ from ml_lab.ledger import Ledger, Refused
 from ml_lab.mixed import Mixed
 from ml_lab.reads import Effect
 from ml_lab.stages import Carried, Fitted, Forward, Stage, StageRead
+from ml_lab.terms import MAIN, QUADRATIC
 
 SHADE_AT = 4.0
 """The size of ``t`` at which a grid cell is fully shaded."""
@@ -177,6 +178,7 @@ def _sections(report: Report) -> list[_Section]:
         _outcome(report),
         _nomination(report),
         _effects(report),
+        *([_interactions(report)] if report.result.read.terms != MAIN else []),
         _by_window(report),
         _grid(report),
         _noise(report),
@@ -328,6 +330,50 @@ def _effects(report: Report) -> _Section:
         )
     header = ["factor", "move", "effect", "se", "95% interval", "t", "moved"]
     return _Section(f"Effects on {held.deciding}", text, [_Table(header, rows)])
+
+
+def _interactions(report: Report) -> _Section:
+    """The terms past the main effects: each interaction's contrasts and each
+    squared term, with whether the term took part in the choice.
+    """
+    held = report.result
+    read = held.read
+    reach = analytics._t_quantile(0.975, len(held.days) - 1)
+    rows = []
+    for effect in read.interactions:
+        term = ":".join(part.split("=")[0] for part in effect.factor.split(":"))
+        rows.append(
+            [
+                effect.factor,
+                _n(effect.mean),
+                _n(effect.se),
+                f"{_n(effect.mean - reach * effect.se)} to "
+                f"{_n(effect.mean + reach * effect.se)}",
+                _n(effect.t),
+                "yes" if term in read.joined else "",
+            ]
+        )
+    squared = read.terms == QUADRATIC
+    text = [
+        "The model fitted in each window holds every two-factor interaction"
+        + (" and the squared term of every numeric factor." if squared else "."),
+        "An interaction is how far a pair of levels is from what the two main "
+        "effects add up to, with a numeric factor one step above the reference. "
+        "A main effect above is averaged over the levels of the other factors.",
+        "A term took part in the choice of the treatment when one of its rows is "
+        "more than the rule's threshold of standard errors from zero: "
+        + (", ".join(read.joined) if read.joined else "none did")
+        + ".",
+    ]
+    if read.aliased:
+        text.append(
+            "The design cannot separate every interaction. "
+            + "; ".join(read.aliased)
+            + ". An effect on the left of each statement is carried by what is on "
+            "its right."
+        )
+    header = ["term", "effect", "se", "95% interval", "t", "took part"]
+    return _Section("Interactions", text, [_Table(header, rows)])
 
 
 def _by_window(report: Report) -> _Section:

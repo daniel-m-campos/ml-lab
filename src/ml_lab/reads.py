@@ -37,6 +37,7 @@ import numpy as np
 
 from ml_lab.designs import Column, Design
 from ml_lab.identity import Refused
+from ml_lab.terms import MAIN, QUADRATIC, Model, model
 
 NOMINATED = "nominated on all days"
 NOT_NOMINATED = "not nominated"
@@ -148,6 +149,18 @@ class Read:
         what ``power`` takes.
     outcome : str
         ``"nominated on all days"`` or ``"not nominated"``.
+    terms : str
+        The terms the read fitted: ``"main"``, ``"interactions"`` or
+        ``"quadratic"``.
+    interactions : tuple[Effect, ...]
+        Per interaction and pair of levels, how far that pair is from what the main
+        effects add up to; per squared term, its coefficient. ``Effect.factor``
+        holds the label, such as ``"a:b"``, ``"a:c=2"`` or ``"a^2"``.
+    joined : tuple[str, ...]
+        The interactions and squared terms that cleared the threshold and so took
+        part in the choice.
+    aliased : tuple[str, ...]
+        What the design could not separate, one statement per column dropped.
     """
 
     effects: tuple[Effect, ...]
@@ -162,6 +175,10 @@ class Read:
     curvature: Effect | None
     spread: float
     outcome: str
+    terms: str = MAIN
+    interactions: tuple[Effect, ...] = ()
+    joined: tuple[str, ...] = ()
+    aliased: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -228,8 +245,16 @@ def read(
     days: Sequence[float] | np.ndarray,
     rule: Rule,
     direction: str = "max",
+    terms: str = MAIN,
 ) -> Read:
     """Read a design once: effects by window, the nomination and its null.
+
+    With ``terms="main"`` each factor is decided on its own main effect. With
+    interactions or squared terms the nomination is read from the fitted equation:
+    the candidate treatment it predicts the largest gain for, where a main effect
+    takes part as it would alone and an interaction or squared term takes part
+    only when one of its contrasts clears the rule's threshold. The null makes
+    that same choice again under every sign pattern.
 
     Parameters
     ----------
@@ -244,6 +269,8 @@ def read(
         The rule committed before any treatment was scored.
     direction : str, optional
         ``"max"`` when a larger response is better, ``"min"`` when a smaller one.
+    terms : str, optional
+        The terms of the model, as ``ml_lab.terms.model`` takes them.
 
     Returns
     -------
@@ -262,6 +289,8 @@ def read(
     weights = np.asarray(days, dtype=np.float64)
     _refuse_shape(design, values, weights, rule)
     signed = values if direction == "max" else -values
+    if terms != MAIN:
+        return _read_surface(design, signed, weights, rule, terms)
     contrasts, moves = _contrasts(design)
     by_window = (contrasts @ signed).T
     mean, se = _moments(by_window[None], weights)
@@ -386,6 +415,8 @@ def power(
     days: Sequence[float] | np.ndarray | None = None,
     studies: int = 2000,
     seed: int = 0,
+    design: Design | None = None,
+    terms: str = MAIN,
 ) -> tuple[Power, ...]:
     """How often the whole read nominates, simulated before any run.
 
@@ -419,6 +450,13 @@ def power(
         The studies simulated per effect size.
     seed : int, optional
         Seeds the simulation.
+    design : Design, optional
+        The design to be run; a model past the main effects needs it for its
+        candidates.
+    terms : str, optional
+        The terms of the model. Past the main effects, every coefficient is drawn
+        with a main effect's spread and no interaction is true, so the table shows
+        what the wider choice costs.
 
     Returns
     -------
@@ -428,8 +466,9 @@ def power(
     Raises
     ------
     Refused
-        When ``real`` exceeds the factors, ``spread`` is not positive, or the
-        windows are too few for the rule's bar to be reached.
+        When ``real`` exceeds the factors, ``spread`` is not positive, the windows
+        are too few for the rule's bar to be reached, or ``terms`` is past the main
+        effects and no design is given.
     """
     columns = tuple(columns)
     if not 0 < real <= len(columns) or spread <= 0 or not -1 < persistence < 1:
@@ -443,6 +482,22 @@ def power(
     quick = dataclasses.replace(rule, draws=min(rule.draws, POWER_PATTERNS))
     _refuse_windows(len(weights), quick)
     signs = _patterns(len(weights), quick)
+    if terms != MAIN:
+        if design is None:
+            raise Refused(f"power with terms={terms!r} needs the design to be run")
+        return _surface_power(
+            design,
+            terms,
+            weights,
+            signs,
+            spread,
+            effects,
+            quick,
+            real,
+            persistence,
+            studies,
+            seed,
+        )
     truth = np.zeros(len(moves))
     held = [
         next(c for c, m in enumerate(moves) if m.factor == col.name)
@@ -547,6 +602,256 @@ def _contrasts(design: Design) -> tuple[np.ndarray, list[_Move]]:
                 "or add_factor"
             )
     return table, moves
+
+
+def _read_surface(
+    design: Design, signed: np.ndarray, weights: np.ndarray, rule: Rule, terms: str
+) -> Read:
+    """The read of a model past the main effects: every block is fitted by least
+    squares, and the nomination is chosen among the candidates by predicted gain.
+    """
+    fit = model(design, terms)
+    compare, moves = _comparisons(design, fit)
+    beta = signed.T @ fit.solve.T
+    by_window = beta @ compare.T
+    mean, se = _moments(by_window[None], weights)
+    signs = _patterns(len(weights), rule)
+    statistics, picked, predicted, joined = _surface(
+        beta[None] * signs[:, :, None], weights, fit, compare, moves, rule
+    )
+    observed = float(statistics[0])
+    share = float((statistics < observed).mean())
+    nominated = bool(observed > -np.inf and share >= rule.bar)
+    chosen = dict(
+        zip(design.factors, (int(v) for v in fit.grid[picked[0]]), strict=True)
+    )
+    if observed == -np.inf:
+        chosen = dict.fromkeys(design.factors, 0)
+    levels = design.levels.tolist()
+    row = [chosen[name] for name in design.factors]
+    apart = beta @ fit.contrasts.T
+    apart_mean, apart_se = _moments(apart[None], weights)
+    return Read(
+        effects=tuple(
+            _effect(move.factor, move.level, mean[0, c], se[0, c], by_window[:, c])
+            for c, move in enumerate(moves)
+        ),
+        chosen=chosen,
+        statistic=observed,
+        share=share,
+        patterns=len(signs),
+        nominated=nominated,
+        predicted=float(predicted[0]) if observed > -np.inf else 0.0,
+        row=levels.index(row) if row in levels else None,
+        persistence=_persistence(by_window),
+        curvature=_lack_of_fit(design, signed, weights, fit, beta, terms),
+        spread=float(np.sqrt(by_window.var(axis=0, ddof=1).mean())),
+        outcome=NOMINATED if nominated else NOT_NOMINATED,
+        terms=terms,
+        interactions=tuple(
+            _effect(label, 0, apart_mean[0, c], apart_se[0, c], apart[:, c])
+            for c, (_, label) in enumerate(fit.named)
+        ),
+        joined=tuple(
+            term.name
+            for took, term in zip(
+                joined[0], (t for t in fit.terms if t.kind != "main"), strict=True
+            )
+            if took
+        ),
+        aliased=fit.aliased,
+    )
+
+
+def _effect(
+    factor: str, level: int, mean: float, se: float, by_window: np.ndarray
+) -> Effect:
+    return Effect(
+        factor, level, float(mean), float(se), _ratio(float(mean), float(se)), by_window
+    )
+
+
+def _comparisons(design: Design, fit: Model) -> tuple[np.ndarray, list[_Move]]:
+    """Per move, the combination of coefficients that is its gain: a numeric
+    factor's slope, and a categorical option against the reference level, each
+    averaged over the other factors.
+    """
+    moves: list[_Move] = []
+    rows: list[np.ndarray] = []
+    for column in design.columns:
+        own = fit.term(column.name).columns
+        for move in _moves(column):
+            row = np.zeros(len(fit.labels))
+            if column.numeric:
+                row[own[0]] = 1.0
+            else:
+                row[list(own)] = 1.0
+                row[own[move.level - 1]] += 1.0
+            rows.append(row)
+            moves.append(move)
+    return np.array(rows), moves
+
+
+def _surface(
+    beta: np.ndarray,
+    weights: np.ndarray,
+    fit: Model,
+    compare: np.ndarray,
+    moves: list[_Move],
+    rule: Rule,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Per pattern, the statistic of the candidate the fitted equation predicts the
+    largest gain for, that candidate, its predicted gain, and which interactions
+    and squared terms took part. ``beta`` is ``(patterns, windows, columns)``.
+
+    With an incumbent the gain is over the reference: a main effect counts where
+    the rule would make its move alone, and a factor leaves the reference only for
+    a gain. Without one the gain is over the average of the candidates and every
+    main effect counts. An interaction or a squared term counts when one of its
+    contrasts is more than the threshold's standard errors from zero.
+    """
+    later = [term for term in fit.terms if term.kind != "main"]
+    width = len(fit.labels)
+    moved = (fit.grid != 0).sum(axis=1)
+    if rule.incumbent:
+        spans = fit.rows - fit.reference
+    else:
+        spans = fit.rows - fit.rows.mean(axis=0)
+    shown = _shown(fit, moves)
+    statistics = np.empty(len(beta))
+    picked = np.zeros(len(beta), dtype=np.int64)
+    predicted = np.zeros(len(beta))
+    joined = np.zeros((len(beta), len(later)), dtype=bool)
+    for start in range(0, len(beta), 256):
+        part = beta[start : start + 256]
+        mean, _ = _moments(part, weights)
+        apart_mean, apart_se = _moments(part @ fit.contrasts.T, weights)
+        clear = np.abs(apart_mean) > rule.threshold * apart_se
+        weight = np.zeros((len(part), width))
+        for t, term in enumerate(later):
+            own = [c for c, (name, _) in enumerate(fit.named) if name == term.name]
+            joins = clear[:, own].any(axis=1)
+            joined[start : start + 256, t] = joins
+            weight[:, list(term.columns)] = joins[:, None]
+        reach = spans[None, :, :] * weight[:, None, :]
+        if rule.incumbent:
+            made = _choose(part @ compare.T, weights, moves, rule) != 0
+            reach = reach + np.einsum("pm,xm,mc->pxc", made, shown, compare)
+        else:
+            mains = [
+                c for term in fit.terms if term.kind == "main" for c in term.columns
+            ]
+            reach[:, :, mains] = spans[None, :, mains]
+        gain = np.einsum("pxc,pc->px", reach, mean)
+        scale = np.abs(gain).max(axis=1, keepdims=True) + 1e-300
+        best = (gain - 1e-9 * scale * moved[None, :]).argmax(axis=1)
+        rows = np.arange(len(part))
+        total = np.einsum("pwc,pc->pw", part, reach[rows, best])
+        total_mean, total_se = _moments(total[:, :, None], weights)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where(
+                total_se[:, 0] > 0, total_mean[:, 0] / total_se[:, 0], np.inf
+            )
+        stays = rule.incumbent & (gain[rows, best] <= 0)
+        statistics[start : start + 256] = np.where(stays, -np.inf, ratio)
+        picked[start : start + 256] = best
+        predicted[start : start + 256] = gain[rows, best]
+    return statistics, picked, predicted, joined
+
+
+def _surface_power(
+    design: Design,
+    terms: str,
+    weights: np.ndarray,
+    signs: np.ndarray,
+    spread: float,
+    effects: Sequence[float],
+    rule: Rule,
+    real: int,
+    persistence: float,
+    studies: int,
+    seed: int,
+) -> tuple[Power, ...]:
+    """``power`` for a model past the main effects: each study draws every
+    coefficient in every window and is read as ``_surface`` reads one.
+    """
+    fit = model(design, terms)
+    compare, moves = _comparisons(design, fit)
+    scale = np.ones(len(fit.labels))
+    truth = np.zeros(len(fit.labels))
+    wide = {c.name: c for c in design.columns}
+    for term in fit.terms:
+        held = [wide[name] for name in term.factors]
+        scale[list(term.columns)] = np.prod(
+            [1.0 if c.numeric else np.sqrt((1 - 1 / (c.options + 1)) / 2) for c in held]
+        )
+    for column in design.columns[:real]:
+        own = fit.term(column.name).columns
+        if column.numeric:
+            truth[own[0]] = 1.0
+        else:
+            truth[list(own)] = -1.0 / (column.options + 1)
+            truth[own[0]] += 1.0
+    named = [c.name for c in design.columns]
+    random = np.random.default_rng(seed)
+    table = []
+    for size in (0.0, *effects):
+        hits, kept, passengers = 0, 0, 0
+        for _ in range(studies):
+            noise = _series(random, len(weights), len(fit.labels), persistence)
+            drawn = spread * scale * noise + size * truth
+            statistics, picked, _, _ = _surface(
+                drawn[None] * signs[:, :, None], weights, fit, compare, moves, rule
+            )
+            observed = statistics[0]
+            if observed == -np.inf or (statistics < observed).mean() < rule.bar:
+                continue
+            chosen = dict(zip(named, fit.grid[picked[0]].tolist(), strict=True))
+            hits += 1
+            kept += sum(chosen[name] == 1 for name in named[:real] if size)
+            passengers += sum(
+                bool(level) and (name not in named[:real] or not size)
+                for name, level in chosen.items()
+            )
+        table.append(
+            Power(
+                float(size),
+                hits / studies,
+                kept / hits if hits else 0.0,
+                passengers / hits if hits else 0.0,
+            )
+        )
+    return tuple(table)
+
+
+def _shown(fit: Model, moves: list[_Move]) -> np.ndarray:
+    """Per candidate and move, how much of the move the candidate makes: a numeric
+    factor's coded level, and 1 where a categorical factor sits at the option.
+    """
+    names = [term.name for term in fit.terms if term.kind == "main"]
+    out = np.zeros((len(fit.grid), len(moves)))
+    for c, move in enumerate(moves):
+        level = fit.grid[:, names.index(move.factor)]
+        out[:, c] = level if move.numeric else level == move.level
+    return out
+
+
+def _lack_of_fit(
+    design: Design,
+    signed: np.ndarray,
+    weights: np.ndarray,
+    fit: Model,
+    beta: np.ndarray,
+    terms: str,
+) -> Effect | None:
+    """The reference against what a first-order model predicts at it, when the
+    reference is a treatment of its own that the fit left out.
+    """
+    if terms == QUADRATIC or not design.centre:
+        return None
+    gap = signed[design.reference] - beta @ fit.reference
+    mean, se = _moments(gap[None, :, None], weights)
+    return _effect("curvature", 0, mean[0, 0], se[0, 0], gap)
 
 
 def _moments(effects: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

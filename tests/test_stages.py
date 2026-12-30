@@ -7,7 +7,7 @@ import pathlib
 
 import pytest
 
-from ml_lab import runs, stages
+from ml_lab import reports, runs, stages
 from ml_lab.designs import add_factor
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.reads import NOMINATED, Rule
@@ -493,3 +493,35 @@ def test_seed_spread_is_a_floor_from_seed_noise_alone():
     twin = dataclasses.replace(factored.jitter, name="twin")
     plain = factored.stage(factors=(factored.jitter, twin), seeds=(1,))
     assert stages.seed_spread(0.04, plain) == pytest.approx(0.04 / 2)
+
+
+# Terms past the main effects ========================================================
+
+
+def test_a_stage_reads_the_terms_it_registered(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("terms") / "ml-lab")
+    factored.ingest(ledger, factored.head(720))
+    stage = factored.stage(name="characterize", terms="interactions")
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+
+    result = stages.read(ledger, stage)
+    kept = stages.recorded(ledger, stage)
+    text = reports.report(ledger, stage, model=False).markdown()
+
+    (listed,) = ledger.sql("SELECT terms FROM event_stage")
+    assert listed["terms"] == "interactions" and result.read.terms == "interactions"
+    assert [e.factor for e in result.read.interactions] == [
+        "jitter:skip",
+        "jitter:salt",
+        "skip:salt",
+    ]
+    assert kept is not None and kept.read.joined == result.read.joined
+    assert [e.mean for e in kept.read.interactions] == [
+        e.mean for e in result.read.interactions
+    ]
+    assert "## Interactions" in text
+    assert "| term | effect | se | 95% interval | t | took part |" in text
+    assert "holds every two-factor interaction." in text
+    with pytest.raises(Refused, match="declares other terms than it registered"):
+        stages.recorded(ledger, dataclasses.replace(stage, terms="main"))

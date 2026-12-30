@@ -42,6 +42,7 @@ from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
 from ml_lab.reads import Effect, Grid, Power, Read, Rule
+from ml_lab.terms import MAIN
 
 
 class Status:
@@ -186,6 +187,11 @@ class Stage:
         assumes: ``Read.persistence`` of an earlier stage.
     real : int
         How many factors the power statement gives a true effect.
+    terms : str
+        The terms of the model the read fits in each block, as
+        ``ml_lab.terms.model`` takes them: ``"main"`` for a screen,
+        ``"interactions"`` to add every two-factor interaction, ``"quadratic"`` to
+        add the squared term of every numeric factor.
     """
 
     name: str
@@ -206,6 +212,7 @@ class Stage:
     anchors: tuple[Pipeline, ...] = ()
     persistence: float = 0.0
     real: int = 1
+    terms: str = MAIN
 
     @property
     def layout(self) -> Design:
@@ -503,6 +510,8 @@ def register(ledger: Ledger, stage: Stage) -> str:
         real=stage.real,
         persistence=stage.persistence,
         days=days,
+        design=layout,
+        terms=stage.terms,
     )
     replicates = stage.replicates
     earlier = _stages(ledger, backbone)
@@ -553,6 +562,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "deciding": stage.deciding,
         "responses": [dataclasses.asdict(r) for r in stage.responses],
         "rule": dataclasses.asdict(stage.rule),
+        "terms": stage.terms,
         "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
         "design": {
             "levels": layout.levels.tolist(),
@@ -734,6 +744,7 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         days,
         stage.rule,
         directions.get(stage.deciding, "max"),
+        stage.terms,
     )
     fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
@@ -1336,6 +1347,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
         "deciding response": stage.deciding,
         "responses": [dataclasses.asdict(r) for r in stage.responses],
         "rule": dataclasses.asdict(stage.rule),
+        "terms": stage.terms,
         "power inputs": [
             float(stage.spread),
             float(stage.persistence),
@@ -1360,6 +1372,7 @@ def _committed(payload: dict[str, Any]) -> dict[str, Any]:
         "deciding response": payload["deciding"],
         "responses": payload["responses"],
         "rule": payload["rule"],
+        "terms": payload["terms"],
         "power inputs": [
             float(power["spread"]),
             float(power["persistence"]),
@@ -1595,6 +1608,10 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
             "persistence": held.persistence,
             "curvature": _effect_out(held.curvature) if held.curvature else None,
             "spread": held.spread,
+            "terms": held.terms,
+            "interactions": [_effect_out(e) for e in held.interactions],
+            "joined": list(held.joined),
+            "aliased": list(held.aliased),
         },
         "grid": {
             "effects": {
@@ -1635,6 +1652,10 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         curvature=_effect_in(held["curvature"]) if held["curvature"] else None,
         spread=held["spread"],
         outcome=body["outcome"],
+        terms=held["terms"],
+        interactions=tuple(_effect_in(e) for e in held["interactions"]),
+        joined=tuple(held["joined"]),
+        aliased=tuple(held["aliased"]),
     )
     table = body["grid"]
     described = Grid(

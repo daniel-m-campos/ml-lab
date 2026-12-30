@@ -7,6 +7,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from ml_lab import reads
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.identity import Refused
 from ml_lab.reads import (
@@ -298,3 +299,120 @@ def test_grid_reads_every_response_and_counts_the_cells_chance_would_clear():
     assert 2 <= table.clear < 10
     assert 1.5 < table.by_chance < 5
     assert 0 < table.share <= 1
+
+
+# Terms past the main effects ========================================================
+
+
+def _cancelling(design: Design, seed: int, noise: float = 0.15) -> np.ndarray:
+    """Two changes that each gain 0.3 alone and 0.1 together."""
+    random = np.random.default_rng(seed)
+    levels = design.levels.astype(float)
+    a, b = levels[:, design.factors.index("a")], levels[:, design.factors.index("b")]
+    truth = 0.3 * a + 0.3 * b - 0.5 * a * b
+    shared = random.standard_normal(len(DAYS))
+    own = noise * random.standard_normal((len(levels), len(DAYS)))
+    return truth[:, None] + shared[None, :] + own
+
+
+@pytest.mark.parametrize(
+    ("columns", "size"),
+    [
+        (_plain("abcdef"), 16),
+        (
+            [
+                Column("x", numeric=True),
+                Column("y", numeric=True),
+                Column("c", options=2),
+            ],
+            None,
+        ),
+        ([Column("x", numeric=True), Column("k")], None),
+    ],
+)
+@pytest.mark.parametrize("rule", [Rule(), Rule(threshold=0.0), Rule(together=2)])
+def test_least_squares_in_each_window_gives_the_main_effects_read(columns, size, rule):
+    design = fraction(columns, size)
+    gains = {design.factors[0]: 0.3, design.factors[1]: -0.2}
+    values = _planted(design, gains, noise=0.4, seed=5)
+
+    plain = read(design, values, DAYS, rule)
+    fitted = reads._read_surface(design, values, np.array(DAYS, float), rule, "main")
+
+    assert fitted.chosen == plain.chosen and fitted.share == plain.share
+    assert fitted.statistic == pytest.approx(plain.statistic)
+    assert fitted.predicted == pytest.approx(plain.predicted)
+    for ours, theirs in zip(fitted.effects, plain.effects, strict=True):
+        assert (ours.factor, ours.level) == (theirs.factor, theirs.level)
+        assert (ours.mean, ours.se) == pytest.approx((theirs.mean, theirs.se))
+    if plain.curvature is not None and fitted.curvature is not None:
+        assert fitted.curvature.mean == pytest.approx(plain.curvature.mean)
+
+
+def test_interactions_keep_two_changes_that_cancel_from_being_made_together():
+    design = fraction(_plain("abcd"))
+    values = _cancelling(design, seed=1)
+
+    alone = read(design, values, DAYS, Rule())
+    together = read(design, values, DAYS, Rule(), terms="interactions")
+
+    assert (alone.chosen["a"], alone.chosen["b"]) == (1, 1)
+    assert sorted([together.chosen["a"], together.chosen["b"]]) == [0, 1]
+    assert together.nominated and "a:b" in together.joined
+    assert together.predicted == pytest.approx(0.3, abs=0.1)
+    by_label = {e.factor: e for e in together.interactions}
+    assert by_label["a:b"].mean == pytest.approx(-0.125, abs=0.03)
+    assert by_label["a:b"].t < -5 and len(by_label) == 6
+    assert together.terms == "interactions" and alone.terms == "main"
+
+
+def test_a_fraction_says_which_interactions_it_cannot_separate():
+    design = fraction(_plain("abcdef"), 16)
+    values = _planted(design, {"a": 0.5}, noise=0.2)
+
+    result = read(design, values, DAYS, Rule(), terms="interactions")
+
+    assert len(result.aliased) == 8
+    assert result.aliased[0] == "b:c cannot be told from a:e"
+    assert len(result.interactions) == 15 - 8
+    assert result.chosen["a"] == 1
+
+
+def test_squared_terms_need_three_levels_of_each_numeric_factor():
+    two = [Column("x", numeric=True), Column("y", numeric=True)]
+    one = fraction([Column("x", numeric=True), Column("k")])
+    curved = _planted(one, {"x": 0.2}, noise=0.05)
+    curved[one.reference] += 0.4
+
+    with pytest.raises(Refused, match="cannot separate y\\^2 from"):
+        read(
+            fraction(two), _planted(fraction(two), {}), DAYS, Rule(), terms="quadratic"
+        )
+    result = read(one, curved, DAYS, Rule(), terms="quadratic")
+
+    squared = {e.factor: e for e in result.interactions}["x^2"]
+    assert squared.mean == pytest.approx(-0.4, abs=0.05) and squared.t < -5
+    assert result.curvature is None and "x^2" in result.joined
+    assert result.chosen["x"] == 0
+
+
+def test_the_wider_choice_keeps_its_level_with_nothing_true():
+    design = fraction(_plain("abcd"))
+
+    table = power(
+        design.columns,
+        8,
+        1.0,
+        (2.0,),
+        Rule(),
+        studies=300,
+        design=design,
+        terms="interactions",
+    )
+
+    assert table[0].nominates == pytest.approx(0.2, abs=0.06)
+    assert table[1].nominates > 0.9 and table[1].kept == pytest.approx(1.0, abs=0.05)
+    with pytest.raises(Refused, match="needs the design to be run"):
+        power(design.columns, 8, 1.0, (2.0,), Rule(), terms="interactions")
+    with pytest.raises(Refused, match="a stage's terms are one of"):
+        read(design, _planted(design, {}), DAYS, Rule(), terms="cubic")
