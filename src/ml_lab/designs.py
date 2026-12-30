@@ -267,7 +267,7 @@ def fraction(columns: Sequence[Column], size: int | None = None) -> Design:
     Parameters
     ----------
     columns : Sequence[Column]
-        The factors, at least two.
+        The factors. One factor is a candidate against the reference.
     size : int, optional
         The factorial treatments of the cheap factors, a power of two; the full
         factorial when not given.
@@ -281,7 +281,7 @@ def fraction(columns: Sequence[Column], size: int | None = None) -> Design:
     Raises
     ------
     Refused
-        When there are fewer than two factors, a name repeats, a factor has no or
+        When there is no factor, a name repeats, a factor has no or
         more than three options, ``size`` is not a power of two, or the cheap factors
         do not fit ``size`` with every main effect clear of the others.
 
@@ -465,8 +465,8 @@ def added(before: Design, after: Design) -> np.ndarray:
 
 def _refuse_columns(columns: tuple[Column, ...]):
     names = [c.name for c in columns]
-    if len(columns) < 2 or len(set(names)) < len(names) or "" in names:
-        raise Refused(f"a design needs at least two factors, each named once: {names}")
+    if not columns or len(set(names)) < len(names) or "" in names:
+        raise Refused(f"a design needs at least one factor, each named once: {names}")
     wrong = [c.name for c in columns if not 1 <= c.options <= MAX_OPTIONS]
     if wrong:
         raise Refused(

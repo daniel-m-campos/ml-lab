@@ -1417,7 +1417,7 @@ def same_recipe(ledger: Ledger, stage: Stage) -> SameRecipe | None:
     random = np.random.default_rng(rule.seed)
     if len(every) > SPLITS:
         every = [every[i] for i in random.choice(len(every), SPLITS, replace=False)]
-    design = Design((Column("same"),), np.array([[-1], [1]], dtype=np.int8))
+    design = fraction([Column("same")])
     hits = 0
     for pair in every:
         rest = [k for k in range(2 * half) if k not in pair]

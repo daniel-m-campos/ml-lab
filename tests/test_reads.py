@@ -553,3 +553,16 @@ def test_an_uneven_design_is_read_by_least_squares_on_what_it_has():
     with pytest.raises(Refused, match="cannot separate the main effect of b"):
         two = fraction(_plain("ab"))
         read(two, np.zeros((4, 8)), [10] * 8, Rule(), held=[True, True, False, False])
+
+
+def test_one_factor_is_a_candidate_against_the_reference():
+    design = fraction([Column("a")])
+    values = _planted(design, {"a": 1.0}, noise=0.2)
+
+    result = read(design, values, DAYS, Rule())
+    nothing = power(design.columns, 8, 1.0, (), Rule(), studies=800)
+
+    assert design.levels.tolist() == [[0], [1]]
+    assert result.nominated and result.chosen == {"a": 1}
+    assert result.effects[0].mean == pytest.approx(1.0, abs=0.3)
+    assert nothing[0].nominates == pytest.approx(0.2, abs=0.05)

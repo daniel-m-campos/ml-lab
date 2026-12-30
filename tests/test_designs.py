@@ -131,7 +131,7 @@ def test_markdown_states_runs_resolution_and_aliases():
 @pytest.mark.parametrize(
     ("columns", "treatments", "message"),
     [
-        ([Column("a")], None, "at least two factors"),
+        ([], None, "at least one factor"),
         ([Column("a"), Column("a")], None, "each named once"),
         ([Column("a", options=4), Column("b")], None, "one to 3 options"),
         (_plain("abc"), 6, "power of two"),
