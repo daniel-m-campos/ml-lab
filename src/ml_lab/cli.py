@@ -137,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
         help="module of an earlier read stage, to compare shared factors with",
     )
     p.add_argument(
+        "--uneven",
+        action="store_true",
+        help="read the stage on the scores it has, when a fit cannot be had",
+    )
+    p.add_argument(
         "--blocks",
         type=int,
         default=1,
@@ -221,7 +226,7 @@ def _read(args: argparse.Namespace, ledger: Ledger) -> int:
     root = _code_root(module)
     result = stages.recorded(ledger, stage)
     if result is None:
-        result = stages.read(ledger, stage)
+        result = stages.read(ledger, stage, uneven=args.uneven)
         print(f"read {stage.name}: {result.read.outcome}")
     else:
         print(f"{stage.name} was read already; printing the recorded read")

@@ -604,6 +604,9 @@ class StageRead:
     components : Components | None
         Where the deciding response's noise is, in closed form; None when a
         treatment misses a seed in some window.
+    missing : tuple[str, ...]
+        The fits that had no score when the stage was read uneven, as treatment and
+        seed; empty for a stage read whole.
     """
 
     stage: str
@@ -624,6 +627,7 @@ class StageRead:
     treatment: str
     at: float | None = None
     components: Components | None = None
+    missing: tuple[str, ...] = ()
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -914,7 +918,7 @@ def anchors(ledger: Ledger, stage: Stage) -> tuple[Anchor, ...]:
     return tuple(out)
 
 
-def read(ledger: Ledger, stage: Stage) -> StageRead:
+def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
     """Read a registered stage once, by its registered rule.
 
     Each treatment's response in each window is the mean over its seeds. The deciding
@@ -922,12 +926,20 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
     grid. The read is recorded with the count of reads the backbone's days have
     had.
 
+    A stage whose fits did not all come back is uneven. Read with ``uneven``, each
+    treatment is the mean of the seeds it has, a treatment with none is left out,
+    and every window is fitted by least squares on the rest. A score covers every
+    window, so each window lacks the same fits and the standard errors stay
+    exact; the read records what was missing.
+
     Parameters
     ----------
     ledger : Ledger
         The study's ledger.
     stage : Stage
         The stage, as registered.
+    uneven : bool, optional
+        Read the stage on the scores it has, when a fit cannot be had.
 
     Returns
     -------
@@ -938,8 +950,10 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
     ------
     Refused
         When the stage is not registered or was changed since, was read before
-        (``recorded`` returns that read), a treatment has no score, the treatments'
-        scores do not share the registered windows, or an anchor has not reproduced.
+        (``recorded`` returns that read), a treatment has no score and ``uneven``
+        is not set, the reference has none, the treatments that have one cannot
+        separate the model's terms, the treatments' scores do not share the
+        registered windows, or an anchor has not reproduced.
     """
     event = _registered(ledger, stage)
     payload = event["payload"]
@@ -965,22 +979,32 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         )
     rows = [list(treatment["seeds"].values()) for treatment in payload["treatments"]]
     scored = _scores(ledger, evaluation, [p for row in rows for p in row])
-    missing = [
-        treatment["name"] or treatment["seeds"]
-        for treatment, row in zip(payload["treatments"], rows, strict=True)
-        if any(p not in scored for p in row)
-    ]
-    if missing:
+    missing = tuple(
+        f"{treatment['name'] or pipeline} seed {seed}"
+        for treatment in payload["treatments"]
+        for seed, pipeline in treatment["seeds"].items()
+        if pipeline not in scored
+    )
+    if missing and not uneven:
         raise Refused(
-            f"stage {stage.name}: treatments {missing} have no score under evaluation "
-            f"{evaluation}; lab run the stage's pipelines first"
+            f"stage {stage.name}: {list(missing)} have no score under evaluation "
+            f"{evaluation}; lab run the stage's pipelines first, or read the stage "
+            "on the scores it has when a fit cannot be had: lab read --uneven"
         )
+    layout = stage.layout
+    held = None
+    if missing:
+        held = np.array([any(p in scored for p in row) for row in rows])
+        if not held[layout.reference]:
+            raise Refused(
+                f"stage {stage.name}: the reference has no score under evaluation "
+                f"{evaluation}, and nothing is read without it"
+            )
     labels = tuple(w["label"] for w in payload["windows"])
     days = tuple(w["days"] for w in payload["windows"])
     metrics = _metrics(stage, scored, rows)
     tables = {m: _table(scored, rows, m, labels, stage.name) for m in metrics}
     directions = stage.evaluation.scorer.directions
-    layout = stage.layout
     rule = Rule(**payload["rule"])
     result = reads.read(
         layout,
@@ -989,6 +1013,7 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         rule,
         directions.get(stage.deciding, "max"),
         stage.terms,
+        held,
     )
     if not payload["clock"]:
         result = dataclasses.replace(
@@ -997,10 +1022,10 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
     fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
     free = {m: t for m, t in means.items() if m not in fixed}
-    described = reads.grid(layout, free, days, rule, directions)
+    described = reads.grid(layout, free, days, rule, directions, held=held)
     if fixed:
-        held = {m: t for m, t in means.items() if m in fixed}
-        shown = reads.grid(layout, held, days, rule, directions).effects
+        kept = {m: t for m, t in means.items() if m in fixed}
+        shown = reads.grid(layout, kept, days, rule, directions, held=held).effects
         described = dataclasses.replace(
             described, effects={m: (described.effects | shown)[m] for m in means}
         )
@@ -1029,7 +1054,12 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
             for f in stage.factors
         },
         treatment=treatment.id,
-        components=_components(layout, tables[stage.deciding], stage.terms),
+        components=(
+            None
+            if missing
+            else _components(layout, tables[stage.deciding], stage.terms)
+        ),
+        missing=missing,
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
@@ -1470,7 +1500,7 @@ def carried(ledger: Ledger, earlier: Stage, later: Stage) -> tuple[Carried, ...]
 
 def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
     """Per row of a read stage's design, each seed's score event: what a
-    description of the stage is built from.
+    description of the stage is built from. A seed without a score is left out.
 
     Raises
     ------
@@ -1488,7 +1518,7 @@ def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
     held = [p for treatment in treatments for p in treatment["seeds"].values()]
     scored = _scores(ledger, event["payload"]["evaluation"], held)
     return [
-        {int(seed): scored[p] for seed, p in treatment["seeds"].items()}
+        {int(seed): scored[p] for seed, p in treatment["seeds"].items() if p in scored}
         for treatment in treatments
     ]
 
@@ -2038,7 +2068,8 @@ def _metrics(
     stage: Stage, scored: dict[str, dict[str, Any]], rows: list[list[str]]
 ) -> list[str]:
     """The responses to read, the deciding one first."""
-    held = list(scored[rows[0][0]]["payload"]["folds"][0]["metrics"])
+    first = next(p for row in rows for p in row if p in scored)
+    held = list(scored[first]["payload"]["folds"][0]["metrics"])
     named = [r.metric for r in stage.responses] or held
     unknown = [m for m in (stage.deciding, *named) if m not in held]
     if unknown:
@@ -2057,12 +2088,14 @@ def _table(
     name: str,
 ) -> np.ndarray:
     """A metric per treatment, seed and window: ``(treatments, seeds, windows)``, NaN
-    where a treatment has fewer seeds than the most.
+    where a treatment has fewer seeds than the most or a seed has no score.
     """
     width = max(len(row) for row in rows)
     out = np.full((len(rows), width, len(labels)), np.nan)
     for i, row in enumerate(rows):
         for j, pipeline in enumerate(row):
+            if pipeline not in scored:
+                continue
             folds = scored[pipeline]["payload"]["folds"]
             if [f["label"] for f in folds] != list(labels):
                 raise Refused(
@@ -2083,12 +2116,15 @@ def _gain(
 ) -> np.ndarray | None:
     """The nominated treatment's deciding response less the reference's in each
     window of an evaluation, signed so that positive is better; None while either
-    has a seed without a score there.
+    has a seed without a score there. After an uneven read the reference is the
+    seeds of it that have one.
     """
     chosen = [p.id for p in stage.nominated(result.read.chosen).values()]
     reference = [p.id for p in stage.replicates[stage.layout.reference].values()]
     scored = _scores(ledger, evaluation, chosen + reference)
-    if any(p not in scored for p in chosen + reference):
+    if result.missing:
+        reference = [p for p in reference if p in scored]
+    if not reference or any(p not in scored for p in chosen + reference):
         return None
     table = _table(scored, [chosen, reference], stage.deciding, labels, stage.name)
     means = _seed_mean(table)
@@ -2168,19 +2204,24 @@ def _components(design: Design, table: np.ndarray, terms: str) -> Components | N
 
 
 def _seed_mean(table: np.ndarray) -> np.ndarray:
-    """A treatment's response per window as the mean over the seeds it has."""
-    return np.nanmean(table, axis=1)
+    """A treatment's response per window as the mean over the seeds it has; NaN for
+    a treatment with none.
+    """
+    counts = (~np.isnan(table)).sum(axis=1)
+    return np.where(
+        counts > 0, np.nansum(table, axis=1) / np.maximum(counts, 1), np.nan
+    )
 
 
 def _seed_sd(table: np.ndarray) -> float | None:
     """The pooled standard deviation between seeds of one treatment in one window."""
-    values = table
-    counts = (~np.isnan(values)).sum(axis=1)
+    counts = (~np.isnan(table)).sum(axis=1)
     if (counts < 2).all():
         return None
-    with np.errstate(invalid="ignore"):
-        variance = np.nanvar(values, axis=1, ddof=1)
-    return float(np.sqrt(np.nanmean(variance[counts >= 2])))
+    mean = np.nansum(table, axis=1) / np.maximum(counts, 1)
+    squares = np.nansum((table - mean[:, None, :]) ** 2, axis=1)
+    variance = squares[counts >= 2] / (counts[counts >= 2] - 1)
+    return float(np.sqrt(variance.mean()))
 
 
 def _copies(
@@ -2189,7 +2230,7 @@ def _copies(
     """The treatments whose seeds all predict the same bytes in every fold."""
     out = []
     for treatment in treatments:
-        pipelines = list(treatment["seeds"].values())
+        pipelines = [p for p in treatment["seeds"].values() if p in scored]
         if len(pipelines) < 2:
             continue
         blobs = {
@@ -2252,6 +2293,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "looks": result.looks,
         "false_expected": result.false_expected,
         "copies": list(result.copies),
+        "missing": list(result.missing),
         "seed_sd": result.seed_sd,
         "levels": result.levels,
         "treatment": result.treatment,
@@ -2318,6 +2360,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
             if (noise := body["components"])
             else None
         ),
+        missing=tuple(body["missing"]),
     )
 
 

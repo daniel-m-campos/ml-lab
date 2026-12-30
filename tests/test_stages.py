@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import pathlib
 
+import numpy as np
 import pytest
 
 from ml_lab import reads, reports, runs, stages
@@ -730,3 +731,43 @@ def test_the_reference_read_against_itself_nominates_at_the_rules_rate(
     assert found.expected == pytest.approx(0.2, abs=0.05)
     assert found.nominated <= 0.6
     assert "The same recipe against itself: the reference's 8 seeds" in text
+
+
+# A stage that ended up uneven =======================================================
+
+
+def test_a_stage_with_fits_missing_is_read_on_the_scores_it_has(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("uneven") / "ml-lab")
+    factored.ingest(ledger)
+    stage = factored.stage()
+    stages.register(ledger, stage)
+    gone = {stage.replicates[1][2].id, *(p.id for p in stage.replicates[3].values())}
+    kept = [p for p in stage.pipelines if p.id not in gone]
+    assert not runs.run(ledger, kept, stage.evaluation, code_root=REPO).failed
+
+    with pytest.raises(Refused, match="lab read --uneven"):
+        stages.read(ledger, stage)
+    result = stages.read(ledger, stage, uneven=True)
+    again = stages.recorded(ledger, stage)
+    text = reports.report(ledger, stage, model=False).markdown()
+
+    assert again is not None and again.missing == result.missing
+    assert len(result.missing) == 3 and result.components is None
+    assert all("seed" in name for name in result.missing)
+    assert all(np.isfinite(e.mean) and np.isfinite(e.se) for e in result.read.effects)
+    assert "The stage is uneven: 3 of its" in text
+    assert len(mixed_rows := stages.run_scores(ledger, stage)) == len(stage.treatments)
+    assert [len(seeds) for seeds in mixed_rows].count(0) == 1
+
+
+def test_an_uneven_read_needs_the_reference(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("no_reference") / "ml-lab")
+    factored.ingest(ledger)
+    stage = factored.stage()
+    stages.register(ledger, stage)
+    gone = {p.id for p in stage.replicates[stage.layout.reference].values()}
+    kept = [p for p in stage.pipelines if p.id not in gone]
+    assert not runs.run(ledger, kept, stage.evaluation, code_root=REPO).failed
+
+    with pytest.raises(Refused, match="the reference has no score"):
+        stages.read(ledger, stage, uneven=True)

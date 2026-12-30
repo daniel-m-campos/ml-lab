@@ -320,7 +320,19 @@ def _outcome(report: Report) -> _Section:
             f"{len(held.days)} windows. The reference stays."
         )
     asked = f"Question: {report.registered['question']}"
-    return _Section(f"{held.name}: {held.read.outcome}", [asked, lead])
+    text = [asked, lead]
+    if held.missing:
+        fits = sum(len(t["seeds"]) for t in report.registered["treatments"])
+        text.append(
+            f"The stage is uneven: {len(held.missing)} of its {fits} fits have no "
+            f"score ({'; '.join(held.missing)}). A treatment is the mean of the "
+            "seeds it has, one with none is left out, and every window is fitted by "
+            "least squares on the rest. Every window lacks the same fits, so the "
+            "standard errors are still exact; the effects are less precise than the "
+            "design planned, and the mixed model below weighs each row by what it "
+            "has."
+        )
+    return _Section(f"{held.name}: {held.read.outcome}", text)
 
 
 def _test_of(report: Report) -> str:

@@ -525,3 +525,31 @@ def test_power_takes_a_correlation_between_factors():
     assert tied[0].nominates == pytest.approx(0.2, abs=0.05)
     with pytest.raises(Refused, match="a correlation inside \\[0, 1\\)"):
         power(columns, 8, 1.0, (), rule, correlation=1.0)
+
+
+def test_an_uneven_design_is_read_by_least_squares_on_what_it_has():
+    design = fraction([Column("a"), Column("b"), Column("c", options=2)])
+    gains = {"a": 0.5, "b": -0.3, "c": 0.2}
+    values = _planted(design, gains)
+    held = np.ones(len(design.levels), dtype=bool)
+    held[[3, 7]] = False
+    broken = np.where(held[:, None], values, np.nan)
+
+    whole = read(design, values, [10] * 8, Rule())
+    marked = read(design, values, [10] * 8, Rule(), held=[True] * len(held))
+    part = read(design, broken, [10] * 8, Rule(), held=held)
+    described = grid(design, {"y": broken}, [10] * 8, Rule(), {}, held=held)
+
+    assert marked.chosen == whole.chosen and marked.statistic == whole.statistic
+    assert [e.mean for e in part.effects] == pytest.approx(
+        [e.mean for e in whole.effects]
+    )
+    assert [e.mean for e in described.effects["y"]] == pytest.approx(
+        [e.mean for e in whole.effects]
+    )
+    assert part.chosen == whole.chosen
+    with pytest.raises(Refused, match="one finite value per treatment and window"):
+        read(design, broken, [10] * 8, Rule())
+    with pytest.raises(Refused, match="cannot separate the main effect of b"):
+        two = fraction(_plain("ab"))
+        read(two, np.zeros((4, 8)), [10] * 8, Rule(), held=[True, True, False, False])

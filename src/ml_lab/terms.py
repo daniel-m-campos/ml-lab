@@ -128,7 +128,7 @@ class Model:
 # Public Functions ===================================================================
 
 
-def model(design: Design, terms: str = MAIN) -> Model:
+def model(design: Design, terms: str = MAIN, held: np.ndarray | None = None) -> Model:
     """A design's model for the terms a stage declared.
 
     Parameters
@@ -137,6 +137,9 @@ def model(design: Design, terms: str = MAIN) -> Model:
         The design that was run.
     terms : str, optional
         ``"main"``, ``"interactions"`` or ``"quadratic"``.
+    held : np.ndarray, optional
+        Which treatments of ``design.levels`` have a response, when not all do:
+        the model is fitted to those alone.
 
     Returns
     -------
@@ -156,23 +159,25 @@ def model(design: Design, terms: str = MAIN) -> Model:
     fitted = np.ones(len(levels), dtype=bool)
     if design.centre and terms != QUADRATIC:
         fitted[design.reference] = False
+    if held is not None:
+        fitted &= np.asarray(held, dtype=bool)
     drafted = _drafted(design.columns, terms)
     full = _matrix(design.columns, drafted, levels[fitted])
     kept, aliased = _separable(drafted, full, terms)
     matrix = full[:, kept]
-    held = [drafted[c] for c in kept]
-    listed = _terms(held)
+    columns = [drafted[c] for c in kept]
+    listed = _terms(columns)
     grid = _candidates(design, fitted, terms)
-    rows = _matrix(design.columns, held, grid)
+    rows = _matrix(design.columns, columns, grid)
     reference = _matrix(
-        design.columns, held, np.zeros((1, len(design.columns)), dtype=np.int8)
+        design.columns, columns, np.zeros((1, len(design.columns)), dtype=np.int8)
     )[0]
-    solve = np.zeros((len(held), len(levels)))
+    solve = np.zeros((len(columns), len(levels)))
     solve[:, fitted] = np.linalg.pinv(matrix)
-    contrasts, named = _contrasts(design.columns, held, listed)
+    contrasts, named = _contrasts(design.columns, columns, listed)
     return Model(
         terms=listed,
-        labels=tuple(draft.label for draft in held),
+        labels=tuple(draft.label for draft in columns),
         fitted=fitted,
         matrix=matrix,
         solve=solve,

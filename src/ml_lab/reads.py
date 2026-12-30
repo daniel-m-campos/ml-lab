@@ -314,6 +314,7 @@ def read(
     rule: Rule,
     direction: str = "max",
     terms: str = MAIN,
+    held: Sequence[bool] | np.ndarray | None = None,
 ) -> Read:
     """Read a design once: effects by window, the nomination and its null.
 
@@ -339,6 +340,11 @@ def read(
         ``"max"`` when a larger response is better, ``"min"`` when a smaller one.
     terms : str, optional
         The terms of the model, as ``ml_lab.terms.model`` takes them.
+    held : Sequence[bool] | np.ndarray, optional
+        Which treatments have a response, when a design ended up uneven. Every
+        window is then fitted by least squares on those treatments. The standard
+        errors stay the scatter across windows, which is exact while every window
+        lacks the same treatments; the values of the others are not read.
 
     Returns
     -------
@@ -355,10 +361,13 @@ def read(
     """
     values = np.asarray(values, dtype=np.float64)
     weights = np.asarray(days, dtype=np.float64)
+    kept = _held(design, held)
+    if kept is not None and values.shape[:1] == kept.shape:
+        values = np.where(kept[:, None], values, 0.0)
     _refuse_shape(design, values, weights, rule)
     signed = values if direction == "max" else -values
-    if terms != MAIN:
-        return _read_surface(design, signed, weights, rule, terms)
+    if terms != MAIN or kept is not None:
+        return _read_surface(design, signed, weights, rule, terms, kept)
     contrasts, moves = _contrasts(design)
     by_window = (contrasts @ signed).T
     mean, se = _moments(by_window[None], weights)
@@ -518,6 +527,7 @@ def grid(
     rule: Rule,
     directions: Mapping[str, str],
     level: float = 2.0,
+    held: Sequence[bool] | np.ndarray | None = None,
 ) -> Grid:
     """Every factor's effect on every response, and how many would look clear by
     chance.
@@ -537,6 +547,8 @@ def grid(
         ``"max"``.
     level : float, optional
         The size of ``t`` a cell is counted from.
+    held : Sequence[bool] | np.ndarray, optional
+        Which treatments have a response, as ``read`` takes it.
 
     Returns
     -------
@@ -550,12 +562,20 @@ def grid(
         As ``read`` refuses, for any response.
     """
     weights = np.asarray(days, dtype=np.float64)
-    contrasts, moves = _contrasts(design)
+    kept = _held(design, held)
+    if kept is None:
+        contrasts, moves = _contrasts(design)
+    else:
+        fit = model(design, MAIN, kept)
+        compare, moves = _comparisons(design, fit)
+        contrasts = compare @ fit.solve
     signs = _patterns(len(weights), rule)
     effects: dict[str, tuple[Effect, ...]] = {}
     counts = np.zeros(len(signs))
     for name, table in values.items():
         table = np.asarray(table, dtype=np.float64)
+        if kept is not None and table.shape[:1] == kept.shape:
+            table = np.where(kept[:, None], table, 0.0)
         _refuse_shape(design, table, weights, rule)
         signed = table if directions.get(name, "max") == "max" else -table
         by_window = (contrasts @ signed).T
@@ -799,13 +819,33 @@ def _contrasts(design: Design) -> tuple[np.ndarray, list[_Move]]:
     return table, moves
 
 
+def _held(
+    design: Design, held: Sequence[bool] | np.ndarray | None
+) -> np.ndarray | None:
+    """Which treatments have a response, or None when all do."""
+    if held is None:
+        return None
+    kept = np.asarray(held, dtype=bool)
+    if kept.shape != (len(design.levels),):
+        raise Refused(
+            f"held marks each of the design's {len(design.levels)} treatments; got "
+            f"{kept.shape}"
+        )
+    return None if kept.all() else kept
+
+
 def _read_surface(
-    design: Design, signed: np.ndarray, weights: np.ndarray, rule: Rule, terms: str
+    design: Design,
+    signed: np.ndarray,
+    weights: np.ndarray,
+    rule: Rule,
+    terms: str,
+    held: np.ndarray | None = None,
 ) -> Read:
-    """The read of a model past the main effects: every block is fitted by least
-    squares, and the nomination is chosen among the candidates by predicted gain.
+    """The read by a fitted equation: every block is fitted by least squares, and
+    the nomination is chosen among the candidates by predicted gain.
     """
-    fit = model(design, terms)
+    fit = model(design, terms, held)
     compare, moves = _comparisons(design, fit)
     beta = signed.T @ fit.solve.T
     by_window = beta @ compare.T
@@ -839,7 +879,7 @@ def _read_surface(
         predicted=float(predicted[0]) if observed > -np.inf else 0.0,
         row=levels.index(row) if row in levels else None,
         persistence=_persistence(by_window),
-        curvature=_lack_of_fit(design, signed, weights, fit, beta, terms),
+        curvature=_lack_of_fit(design, signed, weights, fit, beta, terms, held),
         spread=float(np.sqrt(by_window.var(axis=0, ddof=1).mean())),
         outcome=NOMINATED if nominated else NOT_NOMINATED,
         terms=terms,
@@ -1047,11 +1087,14 @@ def _lack_of_fit(
     fit: Model,
     beta: np.ndarray,
     terms: str,
+    held: np.ndarray | None = None,
 ) -> Effect | None:
     """The reference against what a first-order model predicts at it, when the
     reference is a treatment of its own that the fit left out.
     """
     if terms == QUADRATIC or not design.centre:
+        return None
+    if held is not None and not held[design.reference]:
         return None
     gap = signed[design.reference] - beta @ fit.reference
     mean, se = _moments(gap[None, :, None], weights)
