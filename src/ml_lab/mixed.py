@@ -11,6 +11,9 @@ and chunk:
   chunk, and one variance per term for how the term differs by window;
 - the residual: the noise between seeds of one treatment in one chunk.
 
+``table`` is also the material for a model of one's own: every row with its
+response, its weight, each factor's level in absolute units and the coded columns.
+
 It reports the comparisons the read reports: an option against the reference, a
 numeric factor's slope per step, and an interaction's contrasts. On a balanced
 stage the two agree. On an uneven one the read is still exact, and the mixed model
@@ -168,7 +171,10 @@ def table(
     -------
     pl.DataFrame
         The columns ``treatment``, ``seed``, ``window``, ``chunk``, ``plot``
-        (the levels of the whole-plot factors, empty without any) and ``y``, then
+        (the levels of the whole-plot factors, empty without any), ``weight`` (the
+        window's scored days, or a fold's rows) and ``y``; then per factor
+        ``<factor> value``, its level in absolute units: a number when every
+        level moves one field to a number, the level's name otherwise; then
         one column per column of the stage's model but the intercept, in
         sum-to-zero coding and named as ``ml_lab.terms.model`` labels them: a
         numeric factor's steps from the reference, a categorical option's 1 with
@@ -189,8 +195,16 @@ def table(
     metrics = stage.evaluation.scorer.metrics
     scores = stages.run_scores(ledger, stage)
     fit = _model(stage, scores)
+    registered = stages.registration(ledger, stage)
+    weights = {w["label"]: w["days"] for w in registered["windows"]}
+    values = {held["name"]: _values(held) for held in registered["factors"]}
     rows: list[dict[str, Any]] = []
     for i, seeds in enumerate(scores):
+        said = registered["treatments"][i]["said"]
+        absolute = {
+            f"{name} value": _absolute(values[name], int(level), said[name])
+            for name, level in zip(stage.layout.factors, levels[i], strict=True)
+        }
         coded = dict(zip(fit.labels[1:], map(float, fit.design[i, 1:]), strict=True))
         plot = "|".join(
             str(int(level))
@@ -220,7 +234,9 @@ def table(
                             "window": fold["label"],
                             "chunk": chunk,
                             "plot": plot,
+                            "weight": weights[fold["label"]] / len(held),
                             "y": float(value),
+                            **absolute,
                             **coded,
                         }
                     )
@@ -390,6 +406,28 @@ def _model(stage: Stage, scores: Sequence[Mapping[int, Any]]) -> Model:
     """
     held = np.array([bool(seeds) for seeds in scores])
     return model(stage.layout, stage.terms, None if held.all() else held)
+
+
+def _values(factor: Mapping[str, Any]) -> dict[int, float] | None:
+    """A registered factor's levels as numbers, by level index with the reference
+    at 0, when every level moves one field to a number; None otherwise.
+    """
+    fields = factor["fields"]
+    if len(fields) != 1:
+        return None
+    held = {0: factor["reference"].get(fields[0])}
+    held |= {
+        int(code): level.get(fields[0]) for code, level in factor["levels"].items()
+    }
+    if not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in held.values()
+    ):
+        return None
+    return {code: float(value) for code, value in held.items()}
+
+
+def _absolute(numbers: dict[int, float] | None, level: int, said: str) -> float | str:
+    return said if numbers is None else numbers[level]
 
 
 def _named(stage: Stage, factor: str, level: int) -> str:

@@ -225,7 +225,7 @@ lab read project/screen.py --report screen.html       # the one read, then the r
 
 **When a fit does not come back.** `lab read --uneven` reads the stage on the scores it has and the report names what was missing.
 
-**The next stage.** The report gives the effects in absolute units and the fitted coefficients with their standard errors. Where to move next, a step along the gradient or a new centre, is planned by hand from those.
+**The next stage.** The report gives the fitted coefficients with their standard errors, and `ml_lab.mixed.table(ledger, stage)` gives every row with each factor's level in absolute units. Where to move next, a step along the gradient or a new centre, is planned by hand from those.
 
 `ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) fits the same model as a cross-check.
 

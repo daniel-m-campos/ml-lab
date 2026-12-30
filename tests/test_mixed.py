@@ -158,7 +158,11 @@ def test_a_read_stage_is_described_by_window_and_chunk(tmp_path):
     halves = mixed.table(ledger, stage, chunks=2)
     described = mixed.fit(ledger, stage, chunks=2)
 
-    assert whole.shape == (18 * 10, 9) and halves.shape == (18 * 10 * 2, 9)
+    assert whole.shape == (18 * 10, 13) and halves.shape == (18 * 10 * 2, 13)
+    assert set(whole["jitter value"].unique()) == {0.2, 0.6, 1.0}
+    assert whole["weight"].unique().to_list() == [60]
+    assert halves["weight"].unique().to_list() == [30]
+    assert set(whole["skip value"].unique()) == {0.0, 1.0}
     assert set(whole["jitter"].unique()) == {-1.0, 0.0, 1.0}
     assert set(whole["skip"].unique()) == {-1.0, 1.0}
     paired = halves.group_by(["treatment", "seed", "window"]).agg(pl.col("y").mean())
