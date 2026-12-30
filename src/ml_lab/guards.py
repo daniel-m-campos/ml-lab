@@ -358,7 +358,7 @@ def refuse_lazy_imports(
     root: pathlib.Path,
     dists: dict[str, str],
     loaded: set,
-    stage: str,
+    step: str,
 ):
     """A function that imports inside its body hides code from the memo; refuse and
     name the repo modules, the modules outside the root no distribution owns, and the
@@ -377,9 +377,9 @@ def refuse_lazy_imports(
     lazy = sorted({d for top in tops for d in owners.get(top, ()) if d not in dists})
     if grown or lazy:
         raise Refused(
-            f"{pipeline.name or pipeline.id}: {stage} imported lazily: modules "
+            f"{pipeline.name or pipeline.id}: {step} imported lazily: modules "
             f"{grown}, distributions {lazy}; import them at module level beside "
-            f"{stage}, so the lock covers them, or warm a library that imports on "
+            f"{step}, so the lock covers them, or warm a library that imports on "
             "first use there"
         )
 

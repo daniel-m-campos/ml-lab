@@ -1,7 +1,7 @@
 """One pipeline's feature sets: computed once per feature id, probed for a lookahead,
 stored, and read on demand into the dataset its fits and predictions see.
 
-``Features`` is the feature side of a stage. It owns the pipeline's features
+``Features`` is the feature side of a pipeline's steps. It owns the pipeline's features
 functions and their ids, computes each set the log lacks behind the probe, and
 assembles the dataset with the feature columns. A dry run computes and probes a set
 too, so its ids are the real ones and a leak is refused before any fit, but keeps it
@@ -37,7 +37,7 @@ from ml_lab.ledger import Event, Ledger, Refused
 from ml_lab.provenance import lock_text
 
 if TYPE_CHECKING:
-    from ml_lab.stages import RunContext
+    from ml_lab.steps import RunContext
 
 PLANNED_DAYS = 7
 """How long a dry run's feature set waits under ``planned`` for a run to use it."""
@@ -75,7 +75,7 @@ class Features:
     Parameters
     ----------
     run : RunContext
-        What every stage of the run shares: the ledger, the dataset, the targets, the
+        What every pipeline of the run shares: the ledger, the dataset, the targets, the
         report, the dry flag and the run's cache of sets by feature id.
     name : str
         The pipeline's name, or id, for messages.

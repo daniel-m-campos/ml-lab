@@ -1,12 +1,12 @@
 """Declarations as the log records them, and the shape of a pipeline's slots.
 
 ``declare_pipeline`` and ``declare_evaluation`` write one event per (id, name);
-``stage_functions`` and ``scorer_functions`` say what each memo hashes; the refusals
+``step_functions`` and ``scorer_functions`` say what each memo hashes; the refusals
 here catch a declaration the memo could not protect.
 
 Examples
 --------
->>> stage_functions(pipeline)["fit"]  # doctest: +SKIP
+>>> step_functions(pipeline)["fit"]  # doctest: +SKIP
 (<function fit>, <function save>, <function load>)
 """
 
@@ -167,8 +167,8 @@ def holdings(config: Any) -> list[Any]:
     return [config] if callable(config) else []
 
 
-def stage_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
-    """What each stage's memo hashes: its functions and what their params hold."""
+def step_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
+    """What each step's memo hashes: its functions and what their params hold."""
     post = pipeline.postprocess
     return {
         "features": pipeline.feature_functions,

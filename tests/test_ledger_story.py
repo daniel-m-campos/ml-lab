@@ -65,7 +65,7 @@ from ml_lab.dataset import (
 from ml_lab.experiment import Evaluation, Pipeline, Scorer
 from ml_lab.ledger import SCHEMA_VERSION, VIEWS_VERSION, Event, Ledger, Refused
 from ml_lab.panel import Panel
-from ml_lab.stages import load_predictions
+from ml_lab.steps import load_predictions
 from tests import synthetic
 
 REPO = pathlib.Path(__file__).resolve().parents[1]

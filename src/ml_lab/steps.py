@@ -1,15 +1,15 @@
 """One pipeline through a run: its memoized feature sets, fits and predictions.
 
-``RunContext`` is what every stage of one run shares; ``Stage`` computes one
+``RunContext`` is what every pipeline of one run shares; ``Steps`` computes one
 pipeline's ids, looks each up, and computes and records what the log lacks, behind
 the probes in ``ml_lab.guards``. Its feature sets are a ``ml_lab.features.Features``.
-A blend holds one stage per member.
+A blend holds one ``Steps`` per member.
 
 Examples
 --------
->>> stage = context.stage(pipeline)  # doctest: +SKIP
->>> fit_id = stage.fit(fold, 0)  # doctest: +SKIP
->>> stage.predictions(fit_id, fold, 0, fold.test)  # doctest: +SKIP
+>>> steps = context.steps(pipeline)  # doctest: +SKIP
+>>> fit_id = steps.fit(fold, 0)  # doctest: +SKIP
+>>> steps.predictions(fit_id, fold, 0, fold.test)  # doctest: +SKIP
 '7c1e...'
 """
 
@@ -34,7 +34,7 @@ from ml_lab.dataset import (
     Range,
     Segments,
 )
-from ml_lab.declarations import stage_functions
+from ml_lab.declarations import step_functions
 from ml_lab.experiment import Evaluation, Fitted, Pipeline
 from ml_lab.features import Features, FeatureSet
 from ml_lab.guards import (
@@ -87,7 +87,7 @@ FIT_HINT = (
 
 @dataclasses.dataclass
 class RunContext:
-    """What every stage of one run shares."""
+    """What every pipeline of one run shares."""
 
     ledger: Ledger
     dataset: Dataset
@@ -100,7 +100,7 @@ class RunContext:
     dry: bool
     planned: set[str]
     features: dict[str, FeatureSet] = dataclasses.field(default_factory=dict)
-    stages: dict[str, Stage] = dataclasses.field(default_factory=dict)
+    steps_of: dict[str, Steps] = dataclasses.field(default_factory=dict)
     prepared: dict[str, Any] = dataclasses.field(default_factory=dict)
     lineage: tuple[tuple[str, int], ...] = ()
 
@@ -115,42 +115,42 @@ class RunContext:
                 return ancestor
         return self.evaluation.dataset_id
 
-    def stage(self, pipeline: Pipeline) -> Stage:
-        """The run's one stage per pipeline id, so a shared member fits once."""
-        if pipeline.id not in self.stages:
-            self.stages[pipeline.id] = Stage(self, pipeline)
-        return self.stages[pipeline.id]
+    def steps(self, pipeline: Pipeline) -> Steps:
+        """The run's one ``Steps`` per pipeline id, so a shared member fits once."""
+        if pipeline.id not in self.steps_of:
+            self.steps_of[pipeline.id] = Steps(self, pipeline)
+        return self.steps_of[pipeline.id]
 
 
-class Stage:
+class Steps:
     """One pipeline's memoized features, fits and predictions; a blend holds one per
-    member. ``run`` is what every stage of the run shares.
+    member. ``run`` is what every pipeline of the run shares.
     """
 
     def __init__(self, run: RunContext, pipeline: Pipeline):
         self.run = run
         self.pipeline = pipeline
         self.name = pipeline.name or pipeline.id
-        self.members = [run.stage(m) for m in pipeline.members]
+        self.members = [run.steps(m) for m in pipeline.members]
         functions = pipeline.feature_functions
         shared = {m.features.functions for m in self.members}
         if not functions and len(shared) == 1:
             functions = shared.pop()
         self.features = Features(run, self.name, pipeline, functions)
         self.shas = identity.import_shas(pipeline.functions, self.run.root)
-        self.functions = stage_functions(pipeline)
-        self.stage_shas = {
-            stage: identity.import_shas(functions, self.run.root)
-            for stage, functions in self.functions.items()
+        self.functions = step_functions(pipeline)
+        self.step_shas = {
+            step: identity.import_shas(functions, self.run.root)
+            for step, functions in self.functions.items()
         }
-        self.stage_keys = {
-            stage: identity.code_keys(functions, self.run.root)
-            for stage, functions in self.functions.items()
+        self.step_keys = {
+            step: identity.code_keys(functions, self.run.root)
+            for step, functions in self.functions.items()
         }
         self.dists = identity.imported_dists(pipeline.functions, self.run.root)
         self.locks = {
-            stage: lock_text(identity.imported_dists(functions, self.run.root))
-            for stage, functions in self.functions.items()
+            step: lock_text(identity.imported_dists(functions, self.run.root))
+            for step, functions in self.functions.items()
         }
         self.env_lock = {
             "sha": identity.bytes_hash(self.locks["fit"].encode()),
@@ -194,7 +194,7 @@ class Stage:
                 "dataset": home,
                 "pipeline": self.pipeline.fit_declaration,
                 "train": train,
-                "code_keys": self.stage_keys["fit"],
+                "code_keys": self.step_keys["fit"],
                 "env_lock": self.env_lock["sha"],
                 **({"members": member_fits} if self.members else {}),
                 **({"member_predictions": train_preds} if train_preds else {}),
@@ -266,7 +266,7 @@ class Stage:
                 "train": train,
                 "label": fold.label,
                 "import_shas": self.shas,
-                "code_keys": self.stage_keys["fit"],
+                "code_keys": self.step_keys["fit"],
                 "env_lock": self.env_lock,
                 "duration_s": duration,
                 "model": blob,
@@ -306,7 +306,7 @@ class Stage:
                 "range": list(rows),
                 **({"dataset": read} if read != self.run.home(0) else {}),
                 "predict": self.pipeline.predict,
-                "code_keys": self.stage_keys["predict"],
+                "code_keys": self.step_keys["predict"],
                 "env_lock": identity.bytes_hash(self.locks["predict"].encode()),
                 **({"members": member_preds} if self.members else {}),
                 **(
@@ -323,7 +323,7 @@ class Stage:
                     "raw": raw_id,
                     "postprocess": self.pipeline.postprocess,
                     "postprocess_config": self.pipeline.postprocess_config,
-                    "code_keys": self.stage_keys["postprocess"],
+                    "code_keys": self.step_keys["postprocess"],
                     "env_lock": identity.bytes_hash(self.locks["postprocess"].encode()),
                 }
             )
@@ -513,13 +513,13 @@ class Stage:
             for m in self.members
         ]
 
-    def _unchanged(self, stage: str):
+    def _unchanged(self, step: str):
         """Refuse to record a sha for code that is not the code that ran."""
-        now = identity.import_shas(self.functions[stage], self.run.root)
+        now = identity.import_shas(self.functions[step], self.run.root)
         moved = sorted(
             k
-            for k in set(now) | set(self.stage_shas[stage])
-            if now.get(k) != self.stage_shas[stage].get(k)
+            for k in set(now) | set(self.step_shas[step])
+            if now.get(k) != self.step_shas[step].get(k)
         )
         if moved:
             raise Refused(f"{self.name}: source changed during the run: {moved}; rerun")
@@ -575,7 +575,7 @@ class Stage:
         )
         if not rows:
             return "no earlier fit of this pipeline and label"
-        now = self.stage_keys["fit"]
+        now = self.step_keys["fit"]
         params = identity.content_hash(self.pipeline.params)
 
         def moved(row: dict[str, Any]) -> list[str]:
@@ -607,7 +607,7 @@ class Stage:
 
     def _probe(
         self,
-        stage: str,
+        step: str,
         output: np.ndarray,
         compute: Callable[[Dataset, Range], Any],
         visible: Dataset,
@@ -621,39 +621,39 @@ class Stage:
         for at in cuts(visible, lo, hi):
             again = np.asarray(compute(visible.upto(at), (lo, at)))
             refuse_changed(
-                f"{self.name}: {stage}", "prediction", output, again, at=at, first=lo
+                f"{self.name}: {step}", "prediction", output, again, at=at, first=lo
             )
 
-    def _checked_rows(self, stage: str, output: Any, rows: Range) -> np.ndarray:
-        values = one_per_row(f"{self.name}: {stage} returned", output, rows)
+    def _checked_rows(self, step: str, output: Any, rows: Range) -> np.ndarray:
+        values = one_per_row(f"{self.name}: {step} returned", output, rows)
         n = rows[1] - rows[0]
-        width = self.widths.setdefault(stage, values.shape[1:])
+        width = self.widths.setdefault(step, values.shape[1:])
         if values.shape[1:] != width:
             raise Refused(
-                f"{self.name}: {stage} returned shape {values.shape} at rows "
+                f"{self.name}: {step} returned shape {values.shape} at rows "
                 f"{rows[0]}:{rows[1]} and shape ({n}, {', '.join(map(str, width))}) "
-                f"on an earlier fold; the width is a property of {stage}"
+                f"on an earlier fold; the width is a property of {step}"
             )
         return values
 
     def _refuse_non_finite(
-        self, stage: str, values: np.ndarray, fold: Fold, rows: Range
+        self, step: str, values: np.ndarray, fold: Fold, rows: Range
     ):
         bad = ~np.isfinite(np.asarray(values, np.float64)).reshape(len(values), -1)
         bad = np.flatnonzero(bad.any(axis=1))
         if bad.size:
             raise Refused(
-                f"{self.name}: {stage} returned a non-finite value on {bad.size} of "
+                f"{self.name}: {step} returned a non-finite value on {bad.size} of "
                 f"{len(values)} rows of fold {fold.label}, the first at row "
                 f"{rows[0] + bad[0]}; a scored prediction is finite, so fill or drop "
-                f"them in {stage}"
+                f"them in {step}"
             )
 
-    def _check_imports(self, stage: str, loaded: set[str]):
-        """Check each computation of a stage before its write, so an import on a later
+    def _check_imports(self, step: str, loaded: set[str]):
+        """Check each computation of a step before its write, so an import on a later
         fold is named as one.
         """
-        refuse_lazy_imports(self.pipeline, self.run.root, self.dists, loaded, stage)
+        refuse_lazy_imports(self.pipeline, self.run.root, self.dists, loaded, step)
 
     def _model(self, fit_id: str, fresh: bool = False) -> Any:
         """The fit's model loaded from its saved bytes once per run, or with ``fresh`` a

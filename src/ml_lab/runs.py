@@ -3,7 +3,7 @@
 A run owns the folds, the clock, the guards and the scorer. A pipeline's functions see
 the rows their slot may read, and the scorer's ``series`` sees the fold's test range
 with its predictions. Reading is SQL over the views in ``ml_lab.ledger``. The engine
-for one pipeline is ``ml_lab.stages``, the refusals ``ml_lab.guards``, the declaration
+for one pipeline is ``ml_lab.steps``, the refusals ``ml_lab.guards``, the declaration
 events ``ml_lab.declarations`` and the run's facts ``ml_lab.provenance``.
 
 Examples
@@ -39,7 +39,7 @@ from ml_lab.declarations import (
     refuse_half_declared,
     refuse_unseen_class,
     scorer_functions,
-    stage_functions,
+    step_functions,
 )
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.guards import (
@@ -53,7 +53,7 @@ from ml_lab.guards import (
 )
 from ml_lab.ledger import Event, Ledger, Refused
 from ml_lab.splits import Fold
-from ml_lab.stages import RunContext, RunReport, load_predictions
+from ml_lab.steps import RunContext, RunReport, load_predictions
 
 # Public Functions ===================================================================
 
@@ -153,8 +153,8 @@ def run(
                 f
                 for pipeline in pipelines
                 for p in nested(pipeline)
-                for stage in stage_functions(p).values()
-                for f in stage
+                for step in step_functions(p).values()
+                for f in step
             ),
         ],
         root,
@@ -245,7 +245,7 @@ def run(
                     dry=True,
                     planned=set(),
                     features={},
-                    stages={},
+                    steps_of={},
                 )
                 _run_pipeline(quiet, schedule, pipeline)
             _run_pipeline(context, schedule, pipeline)
@@ -255,7 +255,7 @@ def run(
                 [f"{type(error).__name__}: {error}", *getattr(error, "__notes__", ())]
             )
             report.failed_ids.add(pipeline.id)
-            context.stages.clear()
+            context.steps_of.clear()
             if dry:
                 continue
             ledger.append(
@@ -276,11 +276,11 @@ def run(
 
 
 def _run_pipeline(context: RunContext, folds: list[Fold], pipeline: Pipeline):
-    stage = context.stage(pipeline)
+    steps = context.steps(pipeline)
     predictions: dict[str, str] = {}
     for index, fold in enumerate(folds):
-        fit_id = stage.fit(fold, index)
-        predictions[str(index)] = stage.predictions(fit_id, fold, index, fold.test)
+        fit_id = steps.fit(fold, index)
+        predictions[str(index)] = steps.predictions(fit_id, fold, index, fold.test)
     _score(context, folds, pipeline, predictions)
 
 

@@ -127,7 +127,7 @@ class Pipeline:
         members' computed columns when every member declares the same functions.
     postprocess : Callable | None
         ``postprocess(predictions, dataset, rows, postprocess_config)``, the cheap
-        stateless stage after ``predict``: neutralise, clip, rank.
+        stateless step after ``predict``: neutralise, clip, rank.
     postprocess_config : Any
         A frozen dataclass for ``postprocess``; it enters the prediction id and not
         the fit's.
@@ -194,7 +194,7 @@ class Pipeline:
 
     @property
     def functions(self) -> tuple[Callable, ...]:
-        stages = (
+        steps = (
             *self.feature_functions,
             self.prepare,
             self.fit,
@@ -203,7 +203,7 @@ class Pipeline:
             self.load,
             self.postprocess,
         )
-        own = tuple(s for s in stages if s is not None)
+        own = tuple(s for s in steps if s is not None)
         return own + tuple(s for m in self.members for s in m.functions)
 
     @property

@@ -497,7 +497,7 @@ def _distribution(
 ) -> tuple[importlib.metadata.Distribution, str, str, bool, frozenset[str]] | None:
     """An installed distribution with its name, version, whether it is an editable
     install and the names it requires outside extras, read once per process, since a
-    run hashes the same metadata for every stage of every pipeline and an install does
+    run hashes the same metadata for every step of every pipeline and an install does
     not move while a process runs. None when nothing installed answers to the name.
     """
     try:
