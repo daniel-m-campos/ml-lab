@@ -7,13 +7,14 @@ import dataclasses
 import numpy as np
 import pytest
 
-from ml_lab import reads
+from ml_lab import reads, terms
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.identity import Refused
 from ml_lab.reads import (
     NOMINATED,
     NOT_NOMINATED,
     Rule,
+    components,
     grid,
     power,
     power_markdown,
@@ -416,3 +417,63 @@ def test_the_wider_choice_keeps_its_level_with_nothing_true():
         power(design.columns, 8, 1.0, (2.0,), Rule(), terms="interactions")
     with pytest.raises(Refused, match="a stage's terms are one of"):
         read(design, _planted(design, {}), DAYS, Rule(), terms="cubic")
+
+
+# Variance components ================================================================
+
+
+def _noisy(design: Design, random: np.random.Generator, shared: float) -> np.ndarray:
+    """A response per treatment, three seeds and ten blocks: a block level of
+    variance 4, each factor's effect differing between blocks with variance 0.04
+    per coefficient, a treatment's own part of 0.09 and seed noise of 1, of which
+    ``shared`` is common to the treatments of a block.
+    """
+    fit = terms.model(design)
+    matrix = np.ones((len(design.levels), len(fit.labels)))
+    matrix[fit.fitted] = fit.matrix
+    matrix[~fit.fitted] = fit.reference
+    own = 0.2 * random.standard_normal((10, len(fit.labels)))
+    own[:, 0] *= 10
+    unit = 0.3 * random.standard_normal((len(matrix), 1, 10))
+    common = np.sqrt(shared) * random.standard_normal((1, 3, 10))
+    alone = np.sqrt(1 - shared) * random.standard_normal((len(matrix), 3, 10))
+    return (matrix @ own.T)[:, None, :] + unit + common + alone
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.5])
+def test_components_recover_what_a_planted_world_holds(shared):
+    design = fraction(_plain("abcde"), 16)
+    random = np.random.default_rng(4)
+
+    found = [components(design, _noisy(design, random, shared)) for _ in range(400)]
+
+    def mean(name: str) -> float:
+        return float(np.mean([getattr(c, name) for c in found]))
+
+    assert mean("pure") == pytest.approx(1.0, abs=0.02)
+    assert mean("compared") == pytest.approx(1 - shared, abs=0.02)
+    assert mean("shared") == pytest.approx(shared, abs=0.02)
+    assert mean("within") == pytest.approx(0.09 + (1 - shared) / 3, abs=0.02)
+    assert mean("unit") == pytest.approx(0.09, abs=0.02)
+    assert mean("block") == pytest.approx(4.0 + shared / 3, abs=0.3)
+    assert mean("average") == pytest.approx(4 * 0.04, abs=0.01)
+    assert found[0].seeds == 3 and found[0].degrees == 16 - 6
+    assert [label for label, _ in found[0].effects] == list("abcde")
+
+
+def test_components_of_a_model_as_wide_as_the_design_lean_on_the_seeds():
+    design = fraction(_plain("ab"))
+    random = np.random.default_rng(0)
+    table = random.standard_normal((4, 2, 6))
+
+    found = components(design, table, "interactions")
+    lone = components(design, table[:, :1, :], "interactions")
+
+    assert found.degrees == 0 and found.unit is None and found.compared is not None
+    assert found.within == pytest.approx(found.compared / 2)
+    assert [label for label, _ in found.effects] == ["a", "b", "a:b"]
+    assert (lone.pure, lone.compared, lone.shared, lone.within) == (None,) * 4
+    with pytest.raises(Refused, match="every fitted treatment scored in every block"):
+        components(design, np.where(np.arange(4)[:, None, None] == 1, np.nan, table))
+    with pytest.raises(Refused, match="per treatment, seed and block"):
+        components(design, table[:3])

@@ -41,7 +41,7 @@ from ml_lab.dataset import lineage, load, resolve
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
-from ml_lab.reads import Effect, Grid, Power, Read, Rule
+from ml_lab.reads import Components, Effect, Grid, Power, Read, Rule
 from ml_lab.terms import MAIN
 
 
@@ -435,6 +435,9 @@ class StageRead:
         The nominated treatment's pipeline id, before seeding.
     at : float | None
         When the read was recorded.
+    components : Components | None
+        Where the deciding response's noise is, in closed form; None when a
+        treatment misses a seed in some window.
     """
 
     stage: str
@@ -454,6 +457,7 @@ class StageRead:
     levels: dict[str, str]
     treatment: str
     at: float | None = None
+    components: Components | None = None
 
 
 # Public Functions ===================================================================
@@ -779,6 +783,7 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
             for f in stage.factors
         },
         treatment=treatment.id,
+        components=_components(layout, tables[stage.deciding], stage.terms),
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, stage.rule))
     return recorded(ledger, stage) or out
@@ -1544,6 +1549,16 @@ def _step(factor: dict[str, Any]) -> float | None:
     return float(high - centre) if numbers and high != centre else None
 
 
+def _components(design: Design, table: np.ndarray, terms: str) -> Components | None:
+    """The deciding response's variance components, or None for a table they
+    cannot be read from.
+    """
+    try:
+        return reads.components(design, table, terms)
+    except Refused:
+        return None
+
+
 def _seed_mean(table: np.ndarray) -> np.ndarray:
     """A treatment's response per window as the mean over the seeds it has."""
     return np.nanmean(table, axis=1)
@@ -1632,6 +1647,9 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "seed_sd": result.seed_sd,
         "levels": result.levels,
         "treatment": result.treatment,
+        "components": (
+            dataclasses.asdict(result.components) if result.components else None
+        ),
     }
 
 
@@ -1687,6 +1705,11 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         levels=body["levels"],
         treatment=body["treatment"],
         at=event["at"],
+        components=(
+            Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))
+            if (noise := body["components"])
+            else None
+        ),
     )
 
 

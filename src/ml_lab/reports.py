@@ -455,7 +455,61 @@ def _noise(report: Report) -> _Section:
             f"counted several times: {', '.join(held.copies)}. The seed reaches "
             "nothing random in these treatments."
         )
-    return _Section("Noise", text)
+    noise = held.components
+    if noise is None:
+        return _Section("Noise", text)
+    text.append(
+        "The table splits the noise by source, in closed form. The read does not "
+        "use it: its standard errors come from the scatter across windows "
+        "directly. A later stage's power statement does."
+    )
+    if noise.shared is not None:
+        text.append(
+            f"The treatments share {max(noise.shared, 0.0):.0%} of their seed noise, "
+            "which cancels when two are compared; the seed noise that reaches a "
+            "comparison is the second row."
+        )
+    if noise.correlation is not None:
+        text.append(
+            f"Two factors' effects move together across windows at a correlation "
+            f"of {noise.correlation:.2f}, pooled over pairs of factors."
+        )
+    rows = [
+        ["between windows, of the level every treatment shares", _sd(noise.block)],
+        *(
+            [
+                ["between seeds of one treatment in one window", _sd(noise.pure)],
+                ["the part of that which reaches a comparison", _sd(noise.compared)],
+            ]
+            if noise.pure is not None
+            else []
+        ),
+        *(
+            [["one treatment in one window, beyond its seeds", _sd(noise.unit)]]
+            if noise.unit is not None
+            else []
+        ),
+        *(
+            [f"{label}: its true change from window to window", _sd(value)]
+            for label, value in noise.effects
+        ),
+        [
+            "the average over main effects, carried to the next stage",
+            _sd(noise.average),
+        ],
+    ]
+    return _Section("Noise", text, [_Table(["source", "standard deviation"], rows)])
+
+
+def _sd(variance: float | None) -> str:
+    """A variance as its standard deviation; one at or below zero is not above the
+    noise it was separated from.
+    """
+    if variance is None:
+        return ""
+    if variance <= 0:
+        return "0 (not distinguishable from noise)"
+    return _n(float(np.sqrt(variance)))
 
 
 def _design(report: Report) -> _Section:

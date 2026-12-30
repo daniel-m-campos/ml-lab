@@ -85,6 +85,8 @@ class Model:
         Per row of ``Design.levels``, whether the fit uses it. A first-order model
         leaves out a reference that is a treatment of its own, so the reference
         tests the model's curvature.
+    matrix : np.ndarray
+        The model matrix ``X`` of the fitted rows, ``(fitted rows, columns)``.
     solve : np.ndarray
         ``(columns, treatments)``: a block's coefficients are ``solve @ y``, with
         ``y`` the block's response per row of ``Design.levels``.
@@ -92,7 +94,9 @@ class Model:
         What the design cannot separate, one statement per column it dropped.
     grid : np.ndarray
         The candidate treatments as level indices, ``(candidates, factors)``: every
-        treatment that takes each factor at a level the design ran.
+        treatment that takes each factor at a level the design ran. Empty for a
+        main-effects model with more than ``CANDIDATES`` of them, which decides
+        each factor alone and needs none.
     rows : np.ndarray
         The model row of each candidate, ``(candidates, columns)``.
     reference : np.ndarray
@@ -108,6 +112,7 @@ class Model:
     terms: tuple[Term, ...]
     labels: tuple[str, ...]
     fitted: np.ndarray
+    matrix: np.ndarray
     solve: np.ndarray
     aliased: tuple[str, ...]
     grid: np.ndarray
@@ -157,7 +162,7 @@ def model(design: Design, terms: str = MAIN) -> Model:
     matrix = full[:, kept]
     held = [drafted[c] for c in kept]
     listed = _terms(held)
-    grid = _candidates(design, fitted)
+    grid = _candidates(design, fitted, terms)
     rows = _matrix(design.columns, held, grid)
     reference = _matrix(
         design.columns, held, np.zeros((1, len(design.columns)), dtype=np.int8)
@@ -169,6 +174,7 @@ def model(design: Design, terms: str = MAIN) -> Model:
         terms=listed,
         labels=tuple(draft.label for draft in held),
         fitted=fitted,
+        matrix=matrix,
         solve=solve,
         aliased=aliased,
         grid=grid,
@@ -301,7 +307,7 @@ def _terms(held: Sequence[_Draft]) -> tuple[Term, ...]:
     return tuple(out)
 
 
-def _candidates(design: Design, fitted: np.ndarray) -> np.ndarray:
+def _candidates(design: Design, fitted: np.ndarray, terms: str) -> np.ndarray:
     """Every treatment that takes each factor at a level the design ran, the
     reference level included.
     """
@@ -311,6 +317,8 @@ def _candidates(design: Design, fitted: np.ndarray) -> np.ndarray:
         for j in range(levels.shape[1])
     ]
     count = int(np.prod([len(v) for v in per_factor]))
+    if count > CANDIDATES and terms == MAIN:
+        return np.zeros((0, levels.shape[1]), dtype=np.int8)
     if count > CANDIDATES:
         raise Refused(
             f"{count} candidate treatments over {levels.shape[1]} factors: terms "

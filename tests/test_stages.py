@@ -241,6 +241,15 @@ def test_views_list_every_treatment_with_its_levels_and_scores(screen):
     )
     assert scores == [{"n": 180}]
     assert read["treatment"] == result.treatment
+    kept = stages.recorded(ledger, screen[1])
+    assert kept is not None and kept.components == result.components
+    assert result.components is not None and result.components.seeds == 2
+    assert result.components.degrees == 8 - 4
+    assert [label for label, _ in result.components.effects] == [
+        "jitter",
+        "skip",
+        "salt",
+    ]
     assert (read["stage_name"], read["outcome"], read["looks"]) == (
         "screen",
         NOMINATED,

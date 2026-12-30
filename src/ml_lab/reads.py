@@ -236,6 +236,65 @@ class Grid:
     share: float
 
 
+@dataclasses.dataclass(frozen=True)
+class Components:
+    """Where the noise of a stage is, by the closed form of a replicated factorial
+    in blocks. Every value is a variance in the response's units squared.
+
+    Attributes
+    ----------
+    seeds : int
+        The seeds every fitted treatment has: the replicates of one treatment in
+        one block.
+    pure : float | None
+        Between seeds of one treatment in one block; None with fewer than two.
+    compared : float | None
+        The part of ``pure`` that reaches a comparison of treatments: the same,
+        after the mean of each seed over the treatments of its block is removed.
+        Seeds shared by the treatments can move them together, and that part
+        cancels in a comparison.
+    shared : float | None
+        ``1 - compared / pure``: the share of the seed noise the treatments have
+        in common.
+    within : float | None
+        The variance of one treatment's seed mean inside a block, about the model:
+        from the residuals of each block's fit, or ``compared / seeds`` when the
+        model has as many columns as treatments. None when neither is known.
+    unit : float | None
+        What is particular to a treatment in a block and that seeds do not
+        average away: ``within - compared / seeds``. It holds the terms the model
+        leaves out. None when the model has as many columns as treatments.
+    block : float
+        Between blocks, of the level every treatment shares.
+    effects : tuple[tuple[str, float], ...]
+        Per effect, how much it truly differs between blocks: its scatter across
+        blocks less what ``within`` puts there. A value at or below zero cannot be
+        told from noise and is reported as zero.
+    average : float
+        The mean of ``effects`` over the main effects, the value a later stage's
+        power statement takes; one effect's own value is mostly chance.
+    correlation : float | None
+        How far two factors' effects move together across blocks, pooled over
+        pairs of factors: their summed covariance over what it would be at a
+        correlation of one, with one variance shared by every coefficient. None
+        when that variance is not above zero.
+    degrees : int
+        The residual degrees of freedom of each block's fit.
+    """
+
+    seeds: int
+    pure: float | None
+    compared: float | None
+    shared: float | None
+    within: float | None
+    unit: float | None
+    block: float
+    effects: tuple[tuple[str, float], ...]
+    average: float
+    correlation: float | None
+    degrees: int
+
+
 # Public Functions ===================================================================
 
 
@@ -327,6 +386,108 @@ def read(
         curvature=_curvature(design, signed, weights, contrasts, moves),
         spread=float(np.sqrt(by_window.var(axis=0, ddof=1).mean())),
         outcome=NOMINATED if nominated else NOT_NOMINATED,
+    )
+
+
+def components(design: Design, table: np.ndarray, terms: str = MAIN) -> Components:
+    """The variance components of a stage, in closed form.
+
+    Each block is fitted by least squares on its treatments' seed means. The
+    scatter of the coefficients across blocks then holds two things: how much an
+    effect truly differs between blocks, and the noise of the fit inside a block.
+    The second is known from the residuals of the fits, so the first is what is
+    left: ``S - within * inv(X'X)``. On data with the same seeds for every
+    treatment in every block this is what a fitted mixed model estimates.
+
+    Parameters
+    ----------
+    design : Design
+        The design that was run.
+    table : np.ndarray
+        The response per treatment, seed and block, ``(treatments, seeds,
+        blocks)``; NaN where a treatment has fewer seeds than the most.
+    terms : str, optional
+        The terms of the model, as ``ml_lab.terms.model`` takes them.
+
+    Returns
+    -------
+    Components
+        The components; the read does not use them, since its standard errors
+        come from the scatter across blocks directly.
+
+    Raises
+    ------
+    Refused
+        When ``table`` is not one row per treatment, holds fewer than two blocks,
+        or a fitted treatment has no value in a block.
+    """
+    table = np.asarray(table, dtype=np.float64)
+    fit = model(design, terms)
+    if table.ndim != 3 or len(table) != len(design.levels) or table.shape[2] < 2:
+        raise Refused(
+            "components take a response per treatment, seed and block, shape "
+            f"({len(design.levels)}, seeds, 2 or more); got {table.shape}"
+        )
+    held = table[fit.fitted]
+    counts = (~np.isnan(held)).sum(axis=1)
+    if (counts == 0).any() or (counts != counts[:, :1]).any():
+        raise Refused(
+            "components need every fitted treatment scored in every block, with "
+            "the same seeds in each"
+        )
+    common = held[:, ~np.isnan(held).any(axis=(0, 2)), :]
+    treatments, seeds, blocks = common.shape
+    means = np.nanmean(table, axis=1)
+    beta = means.T @ fit.solve.T
+    left = means[fit.fitted].T - beta @ fit.matrix.T
+    degrees = treatments - len(fit.labels)
+    pure = compared = shared = None
+    if seeds >= 2:
+        own = common - common.mean(axis=1, keepdims=True)
+        pure = float((own**2).sum() / (treatments * (seeds - 1) * blocks))
+        apart = common - common.mean(axis=0, keepdims=True)
+        apart = apart - apart.mean(axis=1, keepdims=True)
+        compared = float((apart**2).sum() / ((treatments - 1) * (seeds - 1) * blocks))
+        shared = 1 - compared / pure if pure > 0 else None
+    each = float(len(counts) / (1.0 / counts[:, 0]).sum())
+    within = unit = None
+    if degrees > 0:
+        within = float((left**2).sum() / (blocks * degrees))
+        unit = None if compared is None else within - compared / each
+    elif compared is not None:
+        within = compared / each
+    inverse = fit.solve[:, fit.fitted] @ fit.solve[:, fit.fitted].T
+    scatter = np.atleast_2d(np.cov(beta.T, ddof=1))
+    true = scatter - (within or 0.0) * inverse
+    compare, moves = _comparisons(design, fit)
+    asked = np.vstack([compare, fit.contrasts])
+    variances = np.einsum("ac,cd,ad->a", asked, true, asked)
+    options = {column.name: column.options for column in design.columns}
+    labels = [
+        move.factor if options[move.factor] == 1 else f"{move.factor}={move.level}"
+        for move in moves
+    ] + [label for _, label in fit.named]
+    reach = np.sqrt((compare**2).sum(axis=1))
+    each_unit = float(variances[: len(moves)].sum() / (reach**2).sum())
+    together = apart_from = 0.0
+    for a, b in itertools.combinations(range(len(moves)), 2):
+        if moves[a].factor != moves[b].factor:
+            together += float(asked[a] @ true @ asked[b])
+            apart_from += float(each_unit * reach[a] * reach[b])
+    return Components(
+        seeds=seeds,
+        pure=pure,
+        compared=compared,
+        shared=shared,
+        within=within,
+        unit=unit,
+        block=float(true[0, 0]),
+        effects=tuple(zip(labels, (float(v) for v in variances), strict=True)),
+        average=float(variances[: len(moves)].mean()),
+        correlation=(
+            float(np.clip(together / apart_from, -1.0, 1.0)) if apart_from > 0 else None
+        ),
+        degrees=degrees,
     )
 
 

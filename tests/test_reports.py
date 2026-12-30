@@ -85,6 +85,9 @@ def test_report_has_every_section_a_reader_needs(story):
     assert "3 windows came after the read." in text
     assert "Only the later windows test it." in text
     assert "the noise between seeds of one treatment in one block" in text
+    assert "| source | standard deviation |" in text
+    assert "| between seeds of one treatment in one window |" in text
+    assert "carried to the next stage" in text
 
 
 def test_html_shades_the_grid_and_draws_the_running_gain(story):
