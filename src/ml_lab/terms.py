@@ -186,9 +186,14 @@ def model(design: Design, terms: str = MAIN) -> Model:
 
 
 def coded(column: Column, levels: np.ndarray) -> np.ndarray:
-    """A factor's columns for a vector of its level indices, ``(rows, columns)``."""
+    """A factor's columns for a vector of its level indices, ``(rows, columns)``.
+    A numeric factor's level indices -2 and 2 are its axial treatments, at
+    ``column.axial`` steps from the reference.
+    """
     if column.numeric:
-        return levels.astype(np.float64)[:, None]
+        steps = levels.astype(np.float64)
+        out = np.where(np.abs(steps) == 2, np.sign(steps) * column.axial, steps)
+        return out[:, None]
     out = np.zeros((len(levels), column.options))
     for option in range(1, column.options + 1):
         out[levels == option, option - 1] = 1.0

@@ -993,7 +993,10 @@ def _shown(fit: Model, moves: list[_Move]) -> np.ndarray:
     out = np.zeros((len(fit.grid), len(moves)))
     for c, move in enumerate(moves):
         level = fit.grid[:, names.index(move.factor)]
-        out[:, c] = level if move.numeric else level == move.level
+        if move.numeric:
+            out[:, c] = fit.rows[:, fit.term(move.factor).columns[0]]
+        else:
+            out[:, c] = level == move.level
     return out
 
 

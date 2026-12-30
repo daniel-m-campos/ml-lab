@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from ml_lab import reads, terms
-from ml_lab.designs import Column, Design, fraction
+from ml_lab.designs import Column, Design, composite, fraction
 from ml_lab.identity import Refused
 from ml_lab.reads import (
     NOMINATED,
@@ -477,3 +477,37 @@ def test_components_of_a_model_as_wide_as_the_design_lean_on_the_seeds():
         components(design, np.where(np.arange(4)[:, None, None] == 1, np.nan, table))
     with pytest.raises(Refused, match="per treatment, seed and block"):
         components(design, table[:3])
+
+
+# A response surface =================================================================
+
+
+def test_axial_treatments_separate_the_squared_terms():
+    two = [Column("x", numeric=True), Column("y", numeric=True, axial=1.5)]
+    design = composite(fraction(two))
+    fit = terms.model(design, "quadratic")
+    levels = design.levels.astype(float)
+    x, y = (
+        levels[:, 0],
+        np.where(np.abs(levels[:, 1]) == 2, 0.75 * levels[:, 1], levels[:, 1]),
+    )
+    surface = 0.2 * x - 0.3 * x**2 + 0.1 * y - 0.2 * y**2 + 0.15 * x * y
+    values = surface[:, None] + np.round(np.random.default_rng(0).standard_normal(8))
+
+    result = read(design, values, DAYS, Rule(), terms="quadratic")
+
+    assert design.levels.tolist() == [
+        [0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0], [0, -2], [0, 2],
+    ]  # fmt: skip
+    assert fit.labels == ("intercept", "x", "y", "x^2", "y^2", "x:y")
+    found = {e.factor: e.mean for e in (*result.effects, *result.interactions)}
+    assert found == pytest.approx(
+        {"x": 0.2, "y": 0.1, "x^2": -0.3, "y^2": -0.2, "x:y": 0.15}, abs=1e-9
+    )
+    assert result.curvature is None and result.aliased == ()
+    assert result.chosen == {"x": 0, "y": 0} and not result.nominated
+    assert composite(fraction([Column("x", numeric=True), Column("k")])).extra is None
+    with pytest.raises(Refused, match="composite adds axial treatments once"):
+        composite(design)
+    with pytest.raises(Refused, match="composite adds axial treatments once"):
+        composite(fraction(_plain("ab")))

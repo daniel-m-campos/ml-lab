@@ -8,7 +8,7 @@ import pathlib
 import pytest
 
 from ml_lab import reports, runs, stages
-from ml_lab.designs import add_factor
+from ml_lab.designs import Column, add_factor
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.reads import NOMINATED, Rule
 from ml_lab.stages import Anchored, Factor, Response, Status
@@ -119,7 +119,7 @@ def test_a_treatment_scored_before_its_stage_is_registered_is_refused(tmp_path_f
         ({"seeded": None}, "seeds need seeded"),
         (
             {"factors": (Factor("jitter", low=factored.jitter.low), factored.skip)},
-            "give low and high",
+            "give field, centre and step",
         ),
         (
             {"factors": (Factor("same", options=(factored.reference,)), factored.skip)},
@@ -136,7 +136,7 @@ def test_a_treatment_scored_before_its_stage_is_registered_is_refused(tmp_path_f
                     factored.skip,
                 )
             },
-            "moves the same fields both ways",
+            "moves the same fields at every level",
         ),
         ({"rule": Rule(together=6)}, "too few to reach a bar"),
     ],
@@ -534,3 +534,103 @@ def test_a_stage_reads_the_terms_it_registered(tmp_path_factory):
     assert "holds every two-factor interaction." in text
     with pytest.raises(Refused, match="declares other terms than it registered"):
         stages.recorded(ledger, dataclasses.replace(stage, terms="main"))
+
+
+# Numeric factors by centre and step =================================================
+
+
+def test_a_stepped_factor_builds_the_pipeline_at_any_level():
+    reference = factored.reference
+    linear = Factor("jitter", field="jitter", centre=0.6, step=0.4, axial=1.5)
+    ratio = Factor("jitter", field="jitter", centre=0.6, step=2.0, scale="log")
+    whole = Factor("skip", field="skip", centre=4, step=1, integer=True, axial=1.5)
+    several = Factor(
+        "both",
+        centre=0.6,
+        step=0.4,
+        at=lambda value: reference.with_params(jitter=value, salt=7),
+    )
+
+    assert [linear.value(level) for level in (-2, -1, 0, 1, 2)] == [
+        0.0,
+        0.2,
+        0.6,
+        1.0,
+        1.2,
+    ]
+    assert [ratio.value(level) for level in (-1, 0, 1)] == [0.3, 0.6, 1.2]
+    assert whole.value(-1) == 3 and isinstance(whole.value(-1), int)
+    assert linear.variant(0, reference) is None
+    low, moved = linear.variant(-1, reference), several.variant(1)
+    assert low is not None and factored.jitter.low is not None and moved is not None
+    assert low == factored.jitter.low and low.id == factored.jitter.low.id
+    assert linear.column == Column("jitter", numeric=True, axial=1.5)
+    assert moved.name == "1" and moved.params.salt == 7
+    with pytest.raises(Refused, match="level 2 is 5.5, not a whole number"):
+        whole.value(2)
+    with pytest.raises(Refused, match="has a level only where it was given a pipeline"):
+        factored.jitter.value(1)
+    with pytest.raises(Refused, match="has no level 2"):
+        factored.jitter.variant(2)
+
+
+@pytest.mark.parametrize(
+    ("factor", "message"),
+    [
+        (Factor("jitter", field="jitter", centre=0.5, step=0.4), "centre is 0.5"),
+        (Factor("jitter", field="jitter", centre=0.6, step=0.0), "a step above zero"),
+        (Factor("jitter", field="jitter", centre=0.6, step=0.5, scale="log"), "ratio"),
+        (Factor("jitter", centre=0.6, step=0.4), "either field or at"),
+        (Factor("jitter", field="missing", centre=0.6, step=0.4), "missing=None"),
+        (
+            Factor(
+                "jitter", field="jitter", centre=0.6, step=0.4, low=factored.reference
+            ),
+            "give field, centre and step",
+        ),
+        (
+            Factor(
+                "jitter",
+                centre=0.6,
+                step=0.4,
+                at=lambda value: factored.reference.with_params(jitter=value + 0.1),
+            ),
+            "at\\(centre\\) is not the reference pipeline",
+        ),
+    ],
+)
+def test_register_refuses_a_stepped_factor_off_the_reference(fresh, factor, message):
+    stage = factored.stage(name="stepped", factors=(factor, factored.skip))
+
+    with pytest.raises(Refused, match=message):
+        stages.register(fresh, stage)
+
+
+def test_a_stepped_factor_is_read_with_its_squared_term(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("surface") / "ml-lab")
+    factored.ingest(ledger, factored.head(720))
+    jitter = Factor("jitter", field="jitter", centre=0.6, step=0.4)
+    stage = factored.stage(
+        name="surface", factors=(jitter, factored.skip), terms="quadratic"
+    )
+    plain = factored.stage(name="plain", factors=(factored.jitter, factored.skip))
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+
+    result = stages.read(ledger, stage)
+    listed = stages.registration(ledger, stage)
+
+    assert [p.id for p in stage.pipelines] == [p.id for p in plain.pipelines]
+    assert listed["factors"][0]["steps"] == {
+        "centre": 0.6,
+        "step": 0.4,
+        "scale": "linear",
+        "axial": 1.0,
+    }
+    assert listed["factors"][0]["levels"] == {
+        "-1": {"params.jitter": 0.2},
+        "1": {"params.jitter": 1.0},
+    }
+    assert listed["factors"][1]["steps"] is None
+    assert [e.factor for e in result.read.interactions] == ["jitter^2", "jitter:skip"]
+    assert result.read.curvature is None and result.read.terms == "quadratic"

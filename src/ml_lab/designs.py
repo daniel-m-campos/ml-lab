@@ -56,12 +56,17 @@ class Column:
     whole : bool
         Whether the factor is expensive to change, so that the rest of the design is
         repeated inside each of its levels: a whole-plot factor.
+    axial : float
+        How far a numeric factor's axial treatments sit from the reference, in
+        steps. At 1 they are its low and high levels; past 1 they are level
+        indices -2 and 2.
     """
 
     name: str
     numeric: bool = False
     options: int = 1
     whole: bool = False
+    axial: float = 1.0
 
     @property
     def width(self) -> int:
@@ -104,11 +109,15 @@ class Design:
     generators : tuple[str, ...]
         How each generated column was made from the others, as ``"e = a*b*c"``; empty
         for a full factorial and for a design made by augmenting another.
+    extra : np.ndarray | None
+        Treatments beside the factorial ones, as level indices: the axial
+        treatments ``composite`` adds.
     """
 
     columns: tuple[Column, ...]
     signs: np.ndarray
     generators: tuple[str, ...] = ()
+    extra: np.ndarray | None = None
 
     @property
     def factors(self) -> tuple[str, ...]:
@@ -135,9 +144,11 @@ class Design:
     @property
     def levels(self) -> np.ndarray:
         """Every treatment as level indices: the reference first when it is a treatment
-        of its own, then the factorial treatments.
+        of its own, then the factorial treatments, then any extra ones.
         """
         treatments = self.factorial
+        if self.extra is not None:
+            treatments = np.vstack([treatments, self.extra])
         if not self.centre:
             return treatments
         return np.vstack(
@@ -386,6 +397,53 @@ def add_factor(design: Design, column: Column) -> Design:
     new = np.repeat(np.array([-1, 1], dtype=np.int8), n)[:, None]
     signs = np.hstack([np.vstack([design.signs, design.signs]), new])
     return Design((*design.columns, column), signs)
+
+
+def composite(design: Design) -> Design:
+    """The design with two axial treatments per numeric factor: that factor below
+    and above the reference, every other factor at its reference.
+
+    With the reference and the factorial treatments this is a central composite
+    design, in which each numeric factor has three levels with the others held, so
+    its squared term can be told from the others'. A factor whose column has
+    ``axial`` 1 takes its low and high levels; past 1 it takes a level further out
+    on each side.
+
+    Parameters
+    ----------
+    design : Design
+        A design with a numeric factor and no axial treatments yet.
+
+    Returns
+    -------
+    Design
+        The same factorial treatments, with the axial ones after them; an axial
+        treatment the design already holds is not repeated.
+
+    Raises
+    ------
+    Refused
+        When the design has no numeric factor or already has extra treatments.
+    """
+    numeric = [j for j, column in enumerate(design.columns) if column.numeric]
+    if not numeric or design.extra is not None:
+        raise Refused(
+            "composite adds axial treatments once, to a design with a numeric "
+            f"factor; got {design.factors} with "
+            f"{0 if design.extra is None else len(design.extra)} extra treatments"
+        )
+    held = {tuple(row) for row in design.levels.tolist()}
+    rows = []
+    for j in numeric:
+        reach = 1 if design.columns[j].axial == 1 else 2
+        for side in (-reach, reach):
+            row = [0] * len(design.columns)
+            row[j] = side
+            if tuple(row) not in held:
+                rows.append(row)
+    if not rows:
+        return design
+    return dataclasses.replace(design, extra=np.array(rows, dtype=np.int8))
 
 
 def added(before: Design, after: Design) -> np.ndarray:

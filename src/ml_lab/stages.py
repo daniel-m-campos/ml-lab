@@ -67,17 +67,39 @@ class Anchored:
 class Factor:
     """One thing a study varies, as variants of the reference pipeline.
 
-    A numeric factor has the reference at its centre and a variant on each side. A
-    categorical factor has the reference at its default level and one to three
-    options. A variant is the reference with something replaced, as ``merge`` takes
-    it, so a level's absolute values are the fields the variant declares.
+    A numeric factor has the reference at its centre and a level on each side. It
+    is declared by the params field it moves, with the centre and the step, so
+    that a pipeline can be built at any level: the axial treatments of a response
+    surface, or a design centred somewhere new. A categorical factor has the
+    reference at its default level and one to three options. A variant is the
+    reference with something replaced, as ``merge`` takes it, so a level's
+    absolute values are the fields the variant declares.
 
     Attributes
     ----------
     name : str
         The factor's name on the record.
+    field : str | None
+        The field of the reference's params a numeric factor moves.
+    centre : float | None
+        The value at the reference, which the reference's params must hold.
+    step : float | None
+        The distance from the centre to the low and the high level; with a log
+        scale, the ratio between them, above 1.
+    scale : str
+        ``"linear"``: a level is ``centre + steps * step``. ``"log"``: it is
+        ``centre * step ** steps``.
+    integer : bool
+        Whether every level must be a whole number; one that is not is refused.
+    axial : float
+        How many steps from the centre the axial treatments sit. At 1 they are the
+        low and high levels, which keeps a bounded factor inside its range.
+    at : Callable[[float], Pipeline] | None
+        In place of ``field``, a function from a value to the pipeline at it, for
+        a factor that moves several fields; ``at(centre)`` must be the reference.
     low, high : Pipeline | None
-        A numeric factor's variants below and above the reference.
+        A numeric factor given as its two variants. It has no other level, so it
+        serves a stage with no axial treatments.
     options : tuple[Pipeline, ...]
         A categorical factor's alternatives to the reference level.
     whole : bool
@@ -94,25 +116,97 @@ class Factor:
     options: tuple[Pipeline, ...] = ()
     whole: bool = False
     because: tuple[str, ...] = ()
+    field: str | None = None
+    centre: float | None = None
+    step: float | None = None
+    scale: str = "linear"
+    integer: bool = False
+    axial: float = 1.0
+    at: Callable[[float], Pipeline] | None = None
+
+    @property
+    def stepped(self) -> bool:
+        """Whether the factor is declared by a centre and a step."""
+        return self.step is not None
 
     @property
     def numeric(self) -> bool:
-        return self.low is not None or self.high is not None
+        return self.stepped or self.low is not None or self.high is not None
 
     @property
     def column(self) -> Column:
-        return Column(self.name, self.numeric, max(len(self.options), 1), self.whole)
+        return Column(
+            self.name,
+            self.numeric,
+            max(len(self.options), 1),
+            self.whole,
+            self.axial if self.stepped else 1.0,
+        )
 
     @property
     def codes(self) -> tuple[int, ...]:
         """The level indices beside the reference's 0."""
         return (-1, 1) if self.numeric else tuple(range(1, len(self.options) + 1))
 
-    def variant(self, level: int) -> Pipeline | None:
-        """The variant at a level index; None at the reference."""
+    def value(self, level: int) -> float | int:
+        """A stepped factor's value at a level index: -1 and 1 a step from the
+        centre, -2 and 2 its axial treatments.
+
+        Raises
+        ------
+        Refused
+            When the factor is not stepped, or is an integer factor and the value
+            is not a whole number.
+        """
+        if self.centre is None or self.step is None:
+            raise Refused(
+                f"factor {self.name} has a level only where it was given a "
+                "pipeline; declare it with field, centre and step to build others"
+            )
+        steps = float(np.sign(level) * self.axial) if abs(level) == 2 else float(level)
+        if self.scale == "log":
+            value = self.centre * self.step**steps
+        else:
+            value = self.centre + steps * self.step
+        value = float(f"{value:.12g}")
+        if abs(value) < 1e-12 * max(abs(self.centre), abs(self.step)):
+            value = 0.0
+        if not self.integer:
+            return value
+        if abs(value - round(value)) > 1e-9:
+            raise Refused(
+                f"factor {self.name}: level {level} is {value:g}, not a whole "
+                "number; choose a centre, a step and an axial distance that land "
+                "on whole numbers"
+            )
+        return round(value)
+
+    def variant(self, level: int, reference: Pipeline | None = None) -> Pipeline | None:
+        """The variant at a level index; None at the reference. A stepped factor
+        builds it from ``reference``.
+        """
         if level == 0:
             return None
+        if self.stepped:
+            value = self.value(level)
+            if self.at is not None:
+                built = self.at(value)
+                same = built.name if reference is None else reference.name
+                if built.name in ("", same):
+                    return built.named(f"{value:g}")
+                return built
+            if reference is None or self.field is None:
+                raise Refused(
+                    f"factor {self.name}: a level is built from the reference "
+                    "pipeline and the field it moves"
+                )
+            return reference.with_params(**{self.field: value})
         if self.numeric:
+            if abs(level) != 1:
+                raise Refused(
+                    f"factor {self.name} was given as two pipelines and has no "
+                    f"level {level}; declare it with field, centre and step"
+                )
             return self.low if level < 0 else self.high
         return self.options[level - 1]
 
@@ -258,9 +352,13 @@ class Stage:
         ]
         if not moved:
             return self.reference
-        variants = [v for f, level in moved if (v := f.variant(level)) is not None]
+        variants = [
+            v
+            for f, level in moved
+            if (v := f.variant(level, self.reference)) is not None
+        ]
         label = ",".join(
-            f"{f.name}={_said(self.reference, f, f.variant(level))}"
+            f"{f.name}={_said(self.reference, f, f.variant(level, self.reference))}"
             for f, level in moved
         )
         base = self.reference.name or "reference"
@@ -567,7 +665,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "responses": [dataclasses.asdict(r) for r in stage.responses],
         "rule": dataclasses.asdict(stage.rule),
         "terms": stage.terms,
-        "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
+        "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": {
             "levels": layout.levels.tolist(),
             "reference": layout.reference,
@@ -582,7 +680,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
                 "name": treatments[i].name,
                 "levels": dict(zip(layout.factors, levels[i], strict=True)),
                 "said": {
-                    f.name: _said(stage.reference, f, f.variant(code))
+                    f.name: _said(stage.reference, f, f.variant(code, stage.reference))
                     for f, code in zip(stage.factors, levels[i], strict=True)
                 },
                 "seeds": {str(seed): p.id for seed, p in row.items()},
@@ -779,7 +877,9 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         copies=_copies(ledger, scored, payload["treatments"]),
         seed_sd=_seed_sd(tables[stage.deciding]),
         levels={
-            f.name: _said(stage.reference, f, f.variant(result.chosen[f.name]))
+            f.name: _said(
+                stage.reference, f, f.variant(result.chosen[f.name], stage.reference)
+            )
             for f in stage.factors
         },
         treatment=treatment.id,
@@ -1150,32 +1250,37 @@ def _backbone(ledger: Ledger, evaluation: Evaluation) -> str:
 def _refuse_declaration(stage: Stage):
     for factor in stage.factors:
         sides = (factor.low is not None) + (factor.high is not None)
-        if sides == 1 or (sides and factor.options) or not (sides or factor.options):
+        kinds = (sides > 0) + bool(factor.options) + factor.stepped
+        if sides == 1 or kinds != 1:
             raise Refused(
-                f"factor {factor.name}: give low and high for a numeric factor, or "
-                "options for a categorical one"
+                f"factor {factor.name}: give field, centre and step for a numeric "
+                "factor (or low and high, its two variants), or options for a "
+                "categorical one"
             )
+        if factor.stepped:
+            _refuse_steps(stage.reference, factor)
+    names = tuple(f.name for f in stage.factors)
+    if stage.layout.factors != names:
+        raise Refused(
+            f"stage {stage.name}: the design is over {stage.layout.factors} and "
+            f"the stage's factors are {names}"
+        )
+    for factor in stage.factors:
         moved = [
             sorted(changes(stage.reference, v))
-            for code in factor.codes
-            if (v := factor.variant(code)) is not None
+            for code in _codes(stage, factor)
+            if (v := factor.variant(code, stage.reference)) is not None
         ]
         if not all(moved):
             raise Refused(
                 f"factor {factor.name}: a level declares nothing the reference "
                 "does not; a variant is the reference with something replaced"
             )
-        if factor.numeric and moved[0] != moved[1]:
+        if factor.numeric and any(fields != moved[0] for fields in moved):
             raise Refused(
-                f"factor {factor.name}: low moves {moved[0]} and high moves "
-                f"{moved[1]}; a numeric factor moves the same fields both ways"
+                f"factor {factor.name}: its levels move {moved}; a numeric factor "
+                "moves the same fields at every level"
             )
-    names = tuple(f.name for f in stage.factors)
-    if stage.layout.factors != names:
-        raise Refused(
-            f"stage {stage.name}: the design is over {stage.layout.factors}, the "
-            f"stage's factors are {names}"
-        )
     columns = [f.column for f in stage.factors]
     if list(stage.layout.columns) != columns:
         raise Refused(
@@ -1199,6 +1304,48 @@ def _refuse_declaration(stage: Stage):
         )
 
 
+def _refuse_steps(reference: Pipeline, factor: Factor):
+    """Refuse a stepped factor the reference does not sit at the centre of."""
+    centre, step = factor.centre, factor.step
+    log = factor.scale == "log"
+    sound = (
+        centre is not None
+        and step is not None
+        and factor.scale in ("linear", "log")
+        and (step > 1 and centre > 0 if log else step > 0)
+        and factor.axial >= 1
+        and (factor.field is None) != (factor.at is None)
+    )
+    if not sound or centre is None:
+        raise Refused(
+            f"factor {factor.name}: a stepped factor takes a centre, a step above "
+            "zero (on a log scale a ratio above 1 and a centre above zero), an "
+            "axial distance of 1 or more, and either field or at; got "
+            f"centre={centre}, step={step}, scale={factor.scale!r}, "
+            f"axial={factor.axial}"
+        )
+    if factor.at is not None:
+        if changes(reference, factor.at(factor.value(0))):
+            raise Refused(
+                f"factor {factor.name}: at(centre) is not the reference pipeline; "
+                "the reference sits at every numeric factor's centre"
+            )
+        return
+    held = getattr(reference.params, str(factor.field), None)
+    if held is None or isinstance(held, bool) or held != factor.value(0):
+        raise Refused(
+            f"factor {factor.name}: the reference's params hold "
+            f"{factor.field}={held!r} and the factor's centre is {centre}; the "
+            "reference sits at every numeric factor's centre"
+        )
+
+
+def _codes(stage: Stage, factor: Factor) -> tuple[int, ...]:
+    """The level indices the stage's design holds for a factor, beside 0."""
+    column = stage.layout.levels[:, stage.layout.factors.index(factor.name)]
+    return tuple(int(code) for code in np.unique(column) if code)
+
+
 def _windows(ledger: Ledger, evaluation: Evaluation) -> tuple[list[str], list[int]]:
     """The evaluation's fold labels and the scored days of each: distinct dates on
     a dataset with a clock, rows on one without.
@@ -1214,10 +1361,13 @@ def _windows(ledger: Ledger, evaluation: Evaluation) -> tuple[list[str], list[in
     )
 
 
-def _factor_payload(reference: Pipeline, factor: Factor) -> dict[str, Any]:
-    levels = {
-        str(code): _level(reference, factor.variant(code)) for code in factor.codes
-    }
+def _factor_payload(stage: Stage, factor: Factor) -> dict[str, Any]:
+    """A factor as its registration holds it: each level of the stage's design in
+    absolute values, and for a stepped factor its centre, step and scale.
+    """
+    reference = stage.reference
+    variants = {code: factor.variant(code, reference) for code in _codes(stage, factor)}
+    levels = {str(code): _level(reference, v) for code, v in variants.items()}
     fields = sorted({field for held in levels.values() for field in held})
     return {
         "name": factor.name,
@@ -1227,11 +1377,21 @@ def _factor_payload(reference: Pipeline, factor: Factor) -> dict[str, Any]:
         "fields": fields,
         "reference": {
             field: before
-            for code in factor.codes
-            if (v := factor.variant(code)) is not None
+            for v in variants.values()
+            if v is not None
             for field, (before, _) in changes(reference, v).items()
         },
         "levels": levels,
+        "steps": (
+            {
+                "centre": factor.centre,
+                "step": factor.step,
+                "scale": factor.scale,
+                "axial": factor.axial,
+            }
+            if factor.stepped
+            else None
+        ),
     }
 
 
@@ -1263,7 +1423,7 @@ def _said(reference: Pipeline, factor: Factor, variant: Pipeline | None) -> str:
 
 
 def _register_factor(ledger: Ledger, backbone: str, stage: Stage, factor: Factor):
-    payload = _factor_payload(stage.reference, factor)
+    payload = _factor_payload(stage, factor)
     earlier = ledger.events(type=Event.FACTOR, stream=backbone, key=factor.name)
     tried = {
         json.dumps(level, sort_keys=True, default=str)
@@ -1343,7 +1503,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
     return {
         "question": stage.question,
         "reference": stage.reference.id,
-        "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
+        "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": [layout.levels.tolist(), layout.reference],
         "treatments": [
             {str(seed): p.id for seed, p in row.items()} for row in stage.replicates
