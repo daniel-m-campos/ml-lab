@@ -888,6 +888,35 @@ def forward(ledger: Ledger, batch: Batch) -> Forward | None:
     return found
 
 
+def forwarded(ledger: Ledger, batch: Batch) -> Forward | None:
+    """The newest forward read a batch has on record, or None when it has none.
+
+    It reads no score and writes nothing, so a report can print it; ``forward``
+    is the call that looks at new windows and records what it finds.
+
+    Raises
+    ------
+    Refused
+        When the batch is not registered.
+    """
+    event = _registered(ledger, batch)
+    seen = [
+        e["payload"]
+        for e in ledger.events(type=Event.READ, stream=event["stream"])
+        if e["payload"]["kind"] == "forward" and e["payload"]["batch"] == event["id"]
+    ]
+    if not seen:
+        return None
+    held = seen[-1]
+    return Forward(
+        held["evaluation"],
+        tuple(held["labels"]),
+        tuple(held["days"]),
+        _effect_in(held["gain"]),
+        _in(held["before"]),
+    )
+
+
 def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]:
     """Each factor two read batches share, with its effect in both.
 

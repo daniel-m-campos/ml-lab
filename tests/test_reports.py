@@ -38,6 +38,7 @@ def story(tmp_path_factory) -> tuple[Ledger, batches.Batch]:
             *batch.nominated(result.read.chosen).values(),
         ]
         assert not runs.run(ledger, later, batch.evaluation, code_root=REPO).failed
+        assert batches.forward(ledger, batch) is not None
         return ledger, batch
 
 
@@ -106,6 +107,35 @@ def test_report_is_not_another_look(story):
 
     assert len(ledger.events()) == before
     assert len(batches.looks(ledger, batch.evaluation)) == 1
+
+
+def test_report_does_not_read_windows_nobody_asked_it_to(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("unread") / "ml-lab")
+    factored.ingest(ledger, factored.head(720))
+    batch = factored.batch()
+    batches.register(ledger, batch)
+    assert not runs.run(
+        ledger, batch.pipelines, batch.evaluation, code_root=REPO
+    ).failed
+    result = batches.read(ledger, batch)
+    factored.ingest(ledger, factored.head(900))
+    later = [
+        *batch.replicates[batch.layout.reference].values(),
+        *batch.nominated(result.read.chosen).values(),
+    ]
+    assert not runs.run(ledger, later, batch.evaluation, code_root=REPO).failed
+    before = len(ledger.events())
+
+    text = reports.report(ledger, batch, model=False).markdown()
+
+    assert len(ledger.events()) == before
+    assert batches.forwarded(ledger, batch) is None
+    assert "## Windows after the read" not in text
+    assert batches.forward(ledger, batch) is not None
+    assert (
+        "## Windows after the read"
+        in reports.report(ledger, batch, model=False).markdown()
+    )
 
 
 def test_a_batch_that_was_not_read_has_no_report(story):

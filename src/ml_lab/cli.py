@@ -212,6 +212,9 @@ def _read(args: argparse.Namespace, ledger: Ledger) -> int:
         print(f"{batch.name} was read already; printing the recorded read")
     if any(result.read.chosen.values()):
         _fit_nominated(ledger, batch, result, root)
+    later = batches.forward(ledger, batch)
+    if later is not None:
+        print(f"forward read on {len(later.labels)} later windows")
     earlier = _batch(_load(args.earlier), args.earlier) if args.earlier else None
     found = reports.report(ledger, batch, earlier=earlier, blocks=args.blocks)
     print()

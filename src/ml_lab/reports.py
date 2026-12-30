@@ -162,7 +162,7 @@ def report(
         registered=batches.registration(ledger, batch),
         result=result,
         fitted=batches.fitted(ledger, batch),
-        forward=batches.forward(ledger, batch),
+        forward=batches.forwarded(ledger, batch),
         model=described,
         carried=batches.carried(ledger, earlier, batch) if earlier else (),
         looks=batches.looks(ledger, batch.evaluation),
