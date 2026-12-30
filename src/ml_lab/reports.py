@@ -135,7 +135,7 @@ def report(
     stage: Stage,
     *,
     earlier: Stage | None = None,
-    blocks: int = 1,
+    chunks: int = 1,
     model: bool = True,
 ) -> Report:
     """Gather a read stage's report.
@@ -149,8 +149,8 @@ def report(
     earlier : Stage, optional
         An earlier read stage to compare shared factors with, as after a move of
         the reference.
-    blocks : int, optional
-        The blocks each window is cut into for the mixed model.
+    chunks : int, optional
+        The chunks each window is cut into for the mixed model.
     model : bool, optional
         Whether to fit the mixed model; it is skipped without statsmodels.
 
@@ -172,7 +172,7 @@ def report(
     described = None
     if model:
         try:
-            described = mixed.fit(ledger, stage, blocks=blocks)
+            described = mixed.fit(ledger, stage, chunks=chunks)
         except Refused:
             described = None
     return Report(
@@ -282,10 +282,10 @@ def _held_back(report: Report) -> _Section:
 def _model(model: Mixed) -> _Section:
     reached = ", ".join(f"{m} {v:.3f}" for m, v in model.likelihoods.items())
     text = [
-        "The mixed model is description: the read above decides. It is fitted to "
-        f"{model.rows} rows, one per treatment, seed, window and block, and the "
-        f"{model.method} "
-        f"fit was kept (log likelihoods: {reached})."
+        "The mixed model is a cross-check: the read above decides. It fits the "
+        "same model in the same coding and reports the same comparisons, on "
+        f"{model.rows} rows, one per treatment, seed, window and chunk. The "
+        f"{model.method} fit was kept (log likelihoods: {reached})."
     ]
     if not model.agreed:
         text.append(
@@ -298,8 +298,8 @@ def _model(model: Mixed) -> _Section:
         "Mixed model",
         text,
         [
-            _Table(["term", "effect per coded unit", "se", "z"], terms),
-            _Table(["standard deviation", "of"], parts),
+            _Table(["term", "effect", "se", "z"], terms),
+            _Table(["standard deviation", "of"], parts, prose=True),
         ],
     )
 
@@ -329,8 +329,12 @@ def _outcome(report: Report) -> _Section:
             "seeds it has, one with none is left out, and every window is fitted by "
             "least squares on the rest. Every window lacks the same fits, so the "
             "standard errors are still exact; the effects are less precise than the "
-            "design planned, and the mixed model below weighs each row by what it "
-            "has."
+            "design planned."
+            + (
+                " The mixed model below weighs each row by what it has."
+                if report.model is not None
+                else ""
+            )
         )
     return _Section(f"{held.name}: {held.read.outcome}", text)
 

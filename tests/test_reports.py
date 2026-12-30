@@ -64,7 +64,7 @@ def test_report_prints_the_combination_as_fitted_beside_its_prediction(story):
 
 
 def test_report_has_every_section_a_reader_needs(story):
-    text = reports.report(*story, blocks=2).markdown()
+    text = reports.report(*story, chunks=2).markdown()
 
     for title in (
         "## The nomination",
@@ -84,7 +84,7 @@ def test_report_has_every_section_a_reader_needs(story):
     assert "These days have been read 1 time, this read included." in text
     assert "3 windows came after the read." in text
     assert "Only the later windows test it." in text
-    assert "the noise between seeds of one treatment in one block" in text
+    assert "the noise between seeds of one treatment in one chunk" in text
     assert "| source | standard deviation |" in text
     assert "| between seeds of one treatment in one window |" in text
     assert "carried to the next stage" in text

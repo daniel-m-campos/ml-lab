@@ -101,6 +101,9 @@ class Model:
         The model row of each candidate, ``(candidates, columns)``.
     reference : np.ndarray
         The model row of the reference treatment.
+    design : np.ndarray
+        The model row of every treatment of the design, fitted or not,
+        ``(treatments, columns)``.
     contrasts : np.ndarray
         ``(contrasts, columns)``: per interaction and per squared term, the
         coefficients' combinations that say how far a pair of levels is from what
@@ -120,6 +123,7 @@ class Model:
     reference: np.ndarray
     contrasts: np.ndarray
     named: tuple[tuple[str, str], ...]
+    design: np.ndarray
 
     def term(self, name: str) -> Term:
         return next(term for term in self.terms if term.name == name)
@@ -187,6 +191,7 @@ def model(design: Design, terms: str = MAIN, held: np.ndarray | None = None) -> 
         reference=reference,
         contrasts=contrasts,
         named=named,
+        design=_matrix(design.columns, columns, levels),
     )
 
 

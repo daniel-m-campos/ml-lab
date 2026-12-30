@@ -142,10 +142,10 @@ def main(argv: list[str] | None = None) -> int:
         help="read the stage on the scores it has, when a fit cannot be had",
     )
     p.add_argument(
-        "--blocks",
+        "--chunks",
         type=int,
         default=1,
-        help="blocks each window is cut into for the mixed model",
+        help="chunks each window is cut into for the mixed model",
     )
     p.set_defaults(handler=_read)
 
@@ -236,7 +236,7 @@ def _read(args: argparse.Namespace, ledger: Ledger) -> int:
     if later is not None:
         print(f"forward read on {len(later.labels)} later windows")
     earlier = _stage(_load(args.earlier), args.earlier) if args.earlier else None
-    found = reports.report(ledger, stage, earlier=earlier, blocks=args.blocks)
+    found = reports.report(ledger, stage, earlier=earlier, chunks=args.chunks)
     print()
     print(found.markdown())
     for path in args.report:

@@ -1,32 +1,38 @@
-"""A mixed model beside the read, as description.
+"""A mixed model beside the read, as a cross-check.
 
 The read decides: it is the plain test of each effect against its scatter across
-windows, with the selection corrected. The mixed model is fitted beside it to say
-where the noise is, in one row per treatment, seed, window and block:
+windows, with the selection corrected. The mixed model is fitted beside it to the
+same model, in the same sum-to-zero coding, on one row per treatment, seed, window
+and chunk:
 
-- fixed effects: the factors, and groups of aliased pairs when asked for;
-- random parts: the window, a block within its window, a treatment within its
-  block, and each factor's own slope by window;
-- the residual: the noise between seeds of one treatment in one block.
+- fixed effects: the columns of the stage's terms, as ``ml_lab.terms.model``
+  builds them;
+- random parts: the window, a chunk within its window, a treatment within its
+  chunk, and one variance per term for how the term differs by window;
+- the residual: the noise between seeds of one treatment in one chunk.
 
-Leaving out the treatment within its block treats seeds as independent observations and
-understates every standard error, so that part is kept whenever a treatment has
-several seeds. A slope by block is not identifiable with one or two blocks a window
-and is not fitted. An optimiser can report convergence well short of the optimum,
-so the model is fitted with at least two and the higher likelihood is kept. On a
-balanced design the model agrees with the read, which is why the read decides. It
-needs statsmodels: ``pip install ml-lab[mixed]``.
+It reports the comparisons the read reports: an option against the reference, a
+numeric factor's slope per step, and an interaction's contrasts. On a balanced
+stage the two agree. On an uneven one the read is still exact, and the mixed model
+weighs each row by what it has, so its estimates are the more precise.
+
+Leaving out the treatment within its chunk treats seeds as independent observations
+and understates every standard error, so that part is kept whenever a treatment has
+several seeds. A term of a factor with three or more levels shares one variance
+over its sum-to-zero columns, which gives the reference level more of it than the
+others. An optimiser can report convergence well short of the optimum, so the model
+is fitted with at least two and the higher likelihood is kept. It needs
+statsmodels: ``pip install ml-lab[mixed]``.
 
 Examples
 --------
->>> described = fit(ledger, stage, blocks=2)  # doctest: +SKIP
+>>> described = fit(ledger, stage, chunks=2)  # doctest: +SKIP
 >>> print(described.markdown())  # doctest: +SKIP
 """
 
 from __future__ import annotations
 
 import dataclasses
-import re
 import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -34,9 +40,10 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from ml_lab import analytics, stages
+from ml_lab import analytics, reads, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.stages import Stage
+from ml_lab.terms import Model, model
 
 METHODS = ("powell", "lbfgs")
 AGREE = 0.01
@@ -44,10 +51,10 @@ AGREE = 0.01
 said to agree."""
 WORDS = {
     "window": "a window's own level, the same for every treatment in it",
-    "block": "a block's level within its window",
+    "chunk": "a chunk's level within its window",
     "plot": "a whole plot's level: treatments sharing a level of the expensive factor",
-    "cell": "a treatment's level within its block, shared by its seeds",
-    "residual": "the noise between seeds of one treatment in one block",
+    "cell": "a treatment's level within its chunk, shared by its seeds",
+    "residual": "the noise between seeds of one treatment in one chunk",
 }
 
 
@@ -58,9 +65,11 @@ class Term:
     Attributes
     ----------
     name : str
-        The factor's column, or two joined by ``:`` for an aliased pair.
+        The comparison: a factor, with its option when it has several, or an
+        interaction's contrast.
     effect : float
-        The coefficient: the response's change per coded unit, in its own units.
+        The comparison's size in the response's own units, as the read reports
+        it: an option less the reference, or a numeric factor's slope per step.
     se : float
         Its standard error under the model.
     z : float
@@ -83,7 +92,7 @@ class Mixed:
         The fixed effects, the intercept left out.
     components : dict[str, float]
         The standard deviation of each random part and of the residual:
-        ``window``, ``block``, ``plot``, ``cell``, ``<factor> by window`` and
+        ``window``, ``chunk``, ``plot``, ``cell``, ``<term> by window`` and
         ``residual``, whichever the model held.
     method : str
         The optimiser whose fit was kept.
@@ -108,8 +117,8 @@ class Mixed:
         out = []
         for name, sd in sorted(self.components.items(), key=lambda item: -item[1]):
             if name.endswith(" by window"):
-                factor = name.removesuffix(" by window")
-                said = f"how much the effect of {factor} differs from window to window"
+                term = name.removesuffix(" by window")
+                said = f"how much the effect of {term} differs from window to window"
             else:
                 said = WORDS[name]
             out.append(f"{sd:.4g}: {said}")
@@ -138,9 +147,9 @@ class Mixed:
 
 
 def table(
-    ledger: Ledger, stage: Stage, metric: str | None = None, blocks: int = 1
+    ledger: Ledger, stage: Stage, metric: str | None = None, chunks: int = 1
 ) -> pl.DataFrame:
-    """A read stage as one row per treatment, seed, window and block.
+    """A read stage as one row per treatment, seed, window and chunk.
 
     Parameters
     ----------
@@ -150,7 +159,7 @@ def table(
         A stage that was read.
     metric : str, optional
         The response; the deciding one when not given.
-    blocks : int, optional
+    chunks : int, optional
         The equal consecutive parts each window's scored rows are cut into. With
         more than one, the metric is computed again on each part of the stored
         series, as the scorer computes it per window.
@@ -158,27 +167,31 @@ def table(
     Returns
     -------
     pl.DataFrame
-        The columns ``treatment``, ``seed``, ``window``, ``block``, ``plot``
+        The columns ``treatment``, ``seed``, ``window``, ``chunk``, ``plot``
         (the levels of the whole-plot factors, empty without any) and ``y``, then
-        one coded column per numeric factor (-1, 0, 1), per categorical factor
-        with one option (0, 1), and per option of one with several
-        (``<factor>_<option>``).
+        one column per column of the stage's model but the intercept, in
+        sum-to-zero coding and named as ``ml_lab.terms.model`` labels them: a
+        numeric factor's steps from the reference, a categorical option's 1 with
+        -1 at the reference, and their products for the terms past the main
+        effects. A fit without a score has no rows.
 
     Raises
     ------
     Refused
-        When the stage is not registered or not read, or ``blocks`` is less than
+        When the stage is not registered or not read, or ``chunks`` is less than
         one.
     """
-    if blocks < 1:
-        raise Refused(f"blocks={blocks}: a window is cut into one or more blocks")
+    if chunks < 1:
+        raise Refused(f"chunks={chunks}: a window is cut into one or more chunks")
     metric = metric or stage.deciding
     levels = stage.layout.levels
     treatments = stage.treatments
     metrics = stage.evaluation.scorer.metrics
+    scores = stages.run_scores(ledger, stage)
+    fit = _model(stage, scores)
     rows: list[dict[str, Any]] = []
-    for i, seeds in enumerate(stages.run_scores(ledger, stage)):
-        coded = _coded(stage, levels[i])
+    for i, seeds in enumerate(scores):
+        coded = dict(zip(fit.labels[1:], map(float, fit.design[i, 1:]), strict=True))
         plot = "|".join(
             str(int(level))
             for factor, level in zip(stage.factors, levels[i], strict=True)
@@ -186,7 +199,7 @@ def table(
         )
         for seed, score in seeds.items():
             folds = score["payload"]["folds"]
-            if blocks == 1:
+            if chunks == 1:
                 parts = [[fold["metrics"][metric]] for fold in folds]
             else:
                 series, fold_rows = analytics._table(ledger, score["id"])
@@ -194,18 +207,18 @@ def table(
                 parts = [
                     [
                         float(metrics(part.copy())[metric])
-                        for part in np.array_split(series[lo:hi], blocks)
+                        for part in np.array_split(series[lo:hi], chunks)
                     ]
                     for lo, hi in zip(cuts, cuts[1:], strict=False)
                 ]
             for fold, held in zip(folds, parts, strict=True):
-                for block, value in enumerate(held):
+                for chunk, value in enumerate(held):
                     rows.append(
                         {
                             "treatment": treatments[i].name or str(i),
                             "seed": seed,
                             "window": fold["label"],
-                            "block": block,
+                            "chunk": chunk,
                             "plot": plot,
                             "y": float(value),
                             **coded,
@@ -216,9 +229,10 @@ def table(
 
 def describe(
     frame: pl.DataFrame,
-    factors: Sequence[str],
+    columns: Sequence[str],
     *,
-    pairs: Sequence[tuple[str, str]] = (),
+    terms: Mapping[str, Sequence[str]] | None = None,
+    comparisons: Mapping[str, Mapping[str, float]] | None = None,
     methods: Sequence[str] = METHODS,
 ) -> Mixed:
     """Fit the mixed model to a long table.
@@ -226,12 +240,16 @@ def describe(
     Parameters
     ----------
     frame : pl.DataFrame
-        One row per treatment, seed, window and block, as ``table`` returns it.
-    factors : Sequence[str]
-        The coded columns to fit as fixed effects, each with a slope by window.
-    pairs : Sequence[tuple[str, str]], optional
-        Two-factor interactions to add as fixed effects: one pair from each group
-        of aliased pairs the design can read.
+        One row per treatment, seed, window and chunk, as ``table`` returns it.
+    columns : Sequence[str]
+        The coded columns to fit as fixed effects.
+    terms : Mapping[str, Sequence[str]], optional
+        Per term, its columns: each term gets one variance for how it differs by
+        window, shared over its columns. Every column is its own term when not
+        given.
+    comparisons : Mapping[str, Mapping[str, float]], optional
+        What to report: per name, a combination of the fixed coefficients as
+        column to weight. Every column's own coefficient when not given.
     methods : Sequence[str], optional
         The optimisers to fit with, at least two.
 
@@ -254,45 +272,46 @@ def describe(
         raise Refused(
             "the mixed model needs statsmodels: pip install 'ml-lab[mixed]'"
         ) from missing
-    held = ["window", "block", "treatment", "y", *factors]
-    absent = [c for c in held + [c for pair in pairs for c in pair] if c not in frame]
+    terms = {c: [c] for c in columns} if terms is None else terms
+    comparisons = {c: {c: 1.0} for c in columns} if comparisons is None else comparisons
+    held = ["window", "chunk", "treatment", "y", *columns]
+    named = [c for group in (*terms.values(), *comparisons.values()) for c in group]
+    absent = [c for c in held if c not in frame]
+    absent += [c for c in dict.fromkeys(named) if c not in columns]
     if len(methods) < 2 or absent or frame["window"].n_unique() < 3:
         raise Refused(
             "the mixed model takes at least two optimisers, three windows and the "
             f"columns {held}; got methods {list(methods)}, missing {absent}, "
             f"{frame['window'].n_unique() if 'window' in frame else 0} windows"
         )
-    safe = {name: re.sub(r"\W", "_", name) for name in factors}
+    safe = {name: f"x{i}" for i, name in enumerate(columns)}
     data = pd.DataFrame(
         {
             "y": frame["y"].to_numpy(),
             "window": frame["window"].cast(pl.String).to_numpy(),
-            **{safe[name]: frame[name].to_numpy().astype(float) for name in factors},
+            **{safe[name]: frame[name].to_numpy().astype(float) for name in columns},
         }
     )
-    fixed = list(safe.values())
-    names = dict(zip(fixed, factors, strict=True))
-    for a, b in pairs:
-        column = f"{safe[a]}_x_{safe[b]}"
-        data[column] = data[safe[a]] * data[safe[b]]
-        fixed.append(column)
-        names[column] = f"{a}:{b}"
     components: dict[str, str] = {}
-    block = frame["block"].cast(pl.String)
+    chunk = frame["chunk"].cast(pl.String)
     treatment = frame["treatment"].cast(pl.String)
-    if block.n_unique() > 1:
-        data["block"] = ("b" + block).to_numpy()
-        components["block"] = "0 + C(block)"
+    if chunk.n_unique() > 1:
+        data["chunk"] = ("b" + chunk).to_numpy()
+        components["chunk"] = "0 + C(chunk)"
     plot = frame["plot"].cast(pl.String) if "plot" in frame else None
     if plot is not None and plot.n_unique() > 1:
         data["plot"] = ("p" + plot).to_numpy()
         components["plot"] = "0 + C(plot)"
-    cells = frame.group_by(["window", "block", "treatment"]).len()["len"]
+    cells = frame.group_by(["window", "chunk", "treatment"]).len()["len"]
     if cells.to_numpy().max() > 1:
-        data["cell"] = (block + "|" + treatment).to_numpy()
+        data["cell"] = (chunk + "|" + treatment).to_numpy()
         components["cell"] = "0 + C(cell)"
-    components |= {f"{column}_window": f"0 + {column}" for column in safe.values()}
-    formula = "y ~ " + " + ".join(fixed)
+    slopes = {f"t{i}": name for i, name in enumerate(terms)}
+    components |= {
+        key: "0 + " + " + ".join(safe[c] for c in terms[name])
+        for key, name in slopes.items()
+    }
+    formula = "y ~ " + " + ".join(safe.values())
     fits: dict[str, Any] = {}
     for method in methods:
         with warnings.catch_warnings():
@@ -316,17 +335,15 @@ def describe(
     likelihoods = {m: float(f.llf) for m, f in fits.items()}
     method = max(likelihoods, key=lambda m: likelihoods[m])
     best = fits[method]
+    fixed = list(safe.values())
+    beta = best.params[fixed].to_numpy()
+    covariance = best.cov_params().loc[fixed, fixed].to_numpy()
     return Mixed(
         terms=tuple(
-            Term(
-                names[column],
-                float(best.params[column]),
-                float(best.bse[column]),
-                float(best.params[column] / best.bse[column]),
-            )
-            for column in fixed
+            _compared(name, [weights.get(c, 0.0) for c in columns], beta, covariance)
+            for name, weights in comparisons.items()
         ),
-        components=_components(best, names),
+        components=_components(best, slopes),
         method=method,
         likelihoods=likelihoods,
         agreed=len(fits) == len(methods)
@@ -336,48 +353,69 @@ def describe(
 
 
 def fit(
-    ledger: Ledger,
-    stage: Stage,
-    metric: str | None = None,
-    blocks: int = 1,
-    pairs: Sequence[tuple[str, str]] = (),
+    ledger: Ledger, stage: Stage, metric: str | None = None, chunks: int = 1
 ) -> Mixed:
-    """The mixed model of a read stage: ``describe`` on ``table``, every coded
-    column a fixed effect.
+    """The mixed model of a read stage: ``describe`` on ``table``, with the
+    stage's terms and the comparisons its read reports.
 
     Raises
     ------
     Refused
         As ``table`` and ``describe`` refuse.
     """
-    frame = table(ledger, stage, metric, blocks)
-    known = {"treatment", "seed", "window", "block", "plot", "y"}
-    return describe(frame, [c for c in frame.columns if c not in known], pairs=pairs)
+    frame = table(ledger, stage, metric, chunks)
+    fit = _model(stage, stages.run_scores(ledger, stage))
+    columns = list(fit.labels[1:])
+    compare, moves = reads._comparisons(stage.layout, fit)
+    comparisons = {
+        _named(stage, move.factor, move.level): dict(
+            zip(columns, map(float, row[1:]), strict=True)
+        )
+        for move, row in zip(moves, compare, strict=True)
+    }
+    comparisons |= {
+        label: dict(zip(columns, map(float, row[1:]), strict=True))
+        for (_, label), row in zip(fit.named, fit.contrasts, strict=True)
+    }
+    grouped = {term.name: [fit.labels[c] for c in term.columns] for term in fit.terms}
+    return describe(frame, columns, terms=grouped, comparisons=comparisons)
 
 
 # Private Functions ==================================================================
 
 
-def _coded(stage: Stage, levels: Sequence[int]) -> dict[str, float]:
-    """A treatment's coded columns: a numeric factor's level index, an indicator per
-    option of a categorical one.
+def _model(stage: Stage, scores: Sequence[Mapping[int, Any]]) -> Model:
+    """The stage's model on the treatments that have a score, as its read fitted
+    it.
     """
-    out: dict[str, float] = {}
-    for factor, level in zip(stage.factors, levels, strict=True):
-        if factor.numeric or len(factor.options) == 1:
-            out[factor.name] = float(level)
-        else:
-            for code in factor.codes:
-                out[f"{factor.name}_{code}"] = float(level == code)
-    return out
+    held = np.array([bool(seeds) for seeds in scores])
+    return model(stage.layout, stage.terms, None if held.all() else held)
 
 
-def _components(best: Any, names: Mapping[str, str]) -> dict[str, float]:
+def _named(stage: Stage, factor: str, level: int) -> str:
+    """A comparison's name: the factor, with the option when it has several."""
+    column = next(f.column for f in stage.factors if f.name == factor)
+    if column.numeric or column.options == 1:
+        return factor
+    return f"{factor}[{level}]"
+
+
+def _compared(
+    name: str, weights: Sequence[float], beta: np.ndarray, covariance: np.ndarray
+) -> Term:
+    """A combination of the fixed coefficients with its standard error."""
+    row = np.asarray(weights, dtype=np.float64)
+    effect = float(row @ beta)
+    se = float(np.sqrt(max(float(row @ covariance @ row), 0.0)))
+    return Term(name, effect, se, effect / se if se > 0 else float("nan"))
+
+
+def _components(best: Any, slopes: Mapping[str, str]) -> dict[str, float]:
     """The standard deviation of each random part and of the residual."""
     out = {"window": float(np.sqrt(max(float(best.cov_re.iloc[0, 0]), 0.0)))}
     for name, variance in zip(best.model.exog_vc.names, best.vcomp, strict=True):
-        if name.endswith("_window"):
-            name = f"{names[name.removesuffix('_window')]} by window"
+        if name in slopes:
+            name = f"{slopes[name]} by window"
         out[name] = float(np.sqrt(max(float(variance), 0.0)))
     out["residual"] = float(np.sqrt(best.scale))
     return out
