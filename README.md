@@ -177,9 +177,9 @@ def evaluations(dataset: str) -> list[Evaluation]:
 - **"folds train on labels revealed after their test range starts"**: the embargo is shorter than the reveal lag; the message says how many more timestamps to purge.
 - **"a month is whole or dropped"**: the last month runs past the data; set `end=` or use `unit="day"`.
 
-## A study as batches
+## A study as stages
 
-With a clock, a study can run as one record that grows. Every run is scored on every walk-forward window, no day is held back, and a design is registered before its runs and read once. A module that exposes `batch` is a registered design:
+With a clock, a study can run as one record that grows. Every run is scored on every walk-forward window, no day is held back, and a design is registered before its runs and read once. A module that exposes `stage` is a registered design:
 
 ```python
 # project/screen.py
@@ -190,7 +190,7 @@ from project.experiment import ridge, scorer
 
 walk = Evaluation("toy", CalendarWalkForward("2021-05-04"), scorer, name="walk forward")
 
-batch = ml_lab.Batch(
+stage = ml_lab.Stage(
     name="screen",
     question="does more shrinkage or a lagged feature help?",
     evaluation=walk,
@@ -208,7 +208,7 @@ batch = ml_lab.Batch(
 
 ```
 lab register project/screen.py                        # before any run: prints the design, what it aliases and the power table
-lab run project/screen.py                             # fits the batch's pipelines under its evaluation
+lab run project/screen.py                             # fits the stage's pipelines under its evaluation
 lab read project/screen.py --report screen.html       # the one read, then the report; again prints the recorded read
 ```
 

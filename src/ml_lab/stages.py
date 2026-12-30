@@ -1,28 +1,28 @@
-"""Batches: a design registered before its runs, read once, on one growing record.
+"""Stages: a design registered before its runs, read once, on one growing record.
 
 A study works on one backbone, an evaluation: a dataset, its walk-forward windows and
 its scorer. Everything tried on it is a factor with named levels, and every set of
-runs is a batch. A batch is registered before any of its runs is scored: its
+runs is a stage. A stage is registered before any of its runs is scored: its
 question, its design, the response that decides, the rule of the read and what that
 rule can detect. ``lab run`` then fits and scores its pipelines like any others, and
 ``read`` reads them once, by the registered rule.
 
 The record is the ledger's own. A run is a pipeline, so its absolute levels are its
 declared fields (a depth of 6, not "high"), and coding against a reference happens
-when a batch is read. Three event types are added: ``factor_registered``,
-``batch_registered`` and ``read_recorded``. Looking at scores before the read is not
+when a stage is read. Three event types are added: ``factor_registered``,
+``stage_registered`` and ``read_recorded``. Looking at scores before the read is not
 prevented; reads are counted and the count is reported.
 
 Examples
 --------
->>> batch = Batch(  # doctest: +SKIP
+>>> stage = Stage(  # doctest: +SKIP
 ...     name="screen", question="does any capacity knob help?",
 ...     evaluation=walk_forward, reference=ridge,
 ...     factors=(Factor("alpha", low=ridge_low, high=ridge_high),
 ...              Factor("lagged", options=(ridge_lagged,))),
 ...     deciding="pnl", spread=0.4, effects=(0.3, 0.6))
->>> register(ledger, batch)  # doctest: +SKIP
->>> result = read(ledger, batch)  # after lab run  # doctest: +SKIP
+>>> register(ledger, stage)  # doctest: +SKIP
+>>> result = read(ledger, stage)  # after lab run  # doctest: +SKIP
 >>> result.read.outcome  # doctest: +SKIP
 'nominated on all days'
 """
@@ -55,7 +55,7 @@ class Status:
 
 
 class Anchored:
-    """How an anchor compares with the score it had when the batch was registered."""
+    """How an anchor compares with the score it had when the stage was registered."""
 
     PENDING = "not refitted"
     REPRODUCED = "reproduced"
@@ -83,7 +83,7 @@ class Factor:
         Whether the factor is expensive to change: the rest of the design is
         repeated inside each of its levels, so a cached level serves a whole plot.
     because : tuple[str, ...]
-        The batches whose reads put the factor on the list, by name. A factor
+        The stages whose reads put the factor on the list, by name. A factor
         chosen after looking at the same days was chosen by those days.
     """
 
@@ -139,15 +139,15 @@ class Response:
 
 
 @dataclasses.dataclass(frozen=True)
-class Batch:
+class Stage:
     """A set of runs and how they will be read, declared before any is scored.
 
     Attributes
     ----------
     name : str
-        The batch's name on the backbone.
+        The stage's name on the backbone.
     question : str
-        What the batch is run to answer.
+        What the stage is run to answer.
     evaluation : Evaluation
         The backbone: a walk-forward evaluation, whose folds are the windows.
     reference : Pipeline
@@ -158,7 +158,7 @@ class Batch:
         The one metric that decides; every other response is description.
     spread : float
         The standard deviation of a factor's effect across windows, measured
-        before the run: ``Read.spread`` of an earlier batch, or
+        before the run: ``Read.spread`` of an earlier stage, or
         ``seed_spread`` from replicates of the reference, which is a floor.
     effects : tuple[float, ...]
         The true effect sizes the power statement is made for.
@@ -167,7 +167,7 @@ class Batch:
     runs : int | None
         The factorial runs of the cheap factors; the full factorial when None.
     design : Design | None
-        The design, when it augments an earlier batch's (``fold_over``,
+        The design, when it augments an earlier stage's (``fold_over``,
         ``add_factor``); laid out by ``fraction`` when None.
     seeds : tuple[int, ...]
         The replicates of every run; none without ``seeded``.
@@ -178,12 +178,12 @@ class Batch:
     responses : tuple[Response, ...]
         The responses described; every metric the scorer returns when empty.
     anchors : tuple[Pipeline, ...]
-        Earlier runs the batch fits again. Registering the batch retracts their
+        Earlier runs the stage fits again. Registering the stage retracts their
         fits, so its run refits them, and each must reproduce its earlier
-        predictions byte for byte before the batch is read.
+        predictions byte for byte before the stage is read.
     persistence : float
         The correlation of an effect between adjacent windows the power statement
-        assumes: ``Read.persistence`` of an earlier batch.
+        assumes: ``Read.persistence`` of an earlier stage.
     real : int
         How many factors the power statement gives a true effect.
     """
@@ -222,7 +222,7 @@ class Batch:
     @property
     def replicates(self) -> list[dict[int, Pipeline]]:
         """Per row of the design's levels, its pipelines by seed; one under seed 0
-        when the batch is not seeded.
+        when the stage is not seeded.
         """
         layout = self.layout
         out = []
@@ -235,7 +235,7 @@ class Batch:
 
     @property
     def pipelines(self) -> list[Pipeline]:
-        """Every pipeline of the batch, each id once: the runs, then the anchors.
+        """Every pipeline of the stage, each id once: the runs, then the anchors.
         A study module hands this to ``lab run`` as its ``pipelines``.
         """
         listed = [p for row in self.replicates for p in row.values()]
@@ -289,7 +289,7 @@ class Anchor:
     name : str
         Its name.
     state : str
-        ``"not refitted"`` while the batch's run has not fitted it again,
+        ``"not refitted"`` while the stage's run has not fitted it again,
         ``"reproduced"`` when it was and every prediction is byte for byte the
         earlier one, ``"differs"`` when one is not.
     detail : str
@@ -349,7 +349,7 @@ class Forward:
 
 @dataclasses.dataclass(frozen=True)
 class Carried:
-    """One factor's effect in two batches, to see whether it carried over a move of
+    """One factor's effect in two stages, to see whether it carried over a move of
     the reference.
 
     Attributes
@@ -362,7 +362,7 @@ class Carried:
     unit : str
         What the effects are per: a unit of the numeric field, or the option.
     earlier, later : float
-        The effect in each batch, over the windows both read.
+        The effect in each stage, over the windows both read.
     difference : float
         ``later - earlier``.
     se : float
@@ -371,7 +371,7 @@ class Carried:
     t : float
         ``difference / se``.
     windows : int
-        The windows both batches read.
+        The windows both stages read.
     """
 
     factor: str
@@ -386,15 +386,15 @@ class Carried:
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
-class BatchRead:
-    """A batch's one read, as recorded.
+class StageRead:
+    """A stage's one read, as recorded.
 
     Attributes
     ----------
-    batch : str
-        The registered batch's event id.
+    stage : str
+        The registered stage's event id.
     name : str
-        The batch's name.
+        The stage's name.
     evaluation : str
         The evaluation id the runs were scored under.
     deciding : str
@@ -412,7 +412,7 @@ class BatchRead:
     anchors : tuple[Anchor, ...]
         The anchors' checks.
     looks : int
-        The batch reads these days have had, this one included.
+        The stage reads these days have had, this one included.
     false_expected : float
         The nominations expected from those reads with nothing true: the sum of
         ``1 - bar`` over them.
@@ -430,7 +430,7 @@ class BatchRead:
         When the read was recorded.
     """
 
-    batch: str
+    stage: str
     name: str
     evaluation: str
     deciding: str
@@ -452,14 +452,14 @@ class BatchRead:
 # Public Functions ===================================================================
 
 
-def register(ledger: Ledger, batch: Batch) -> str:
-    """Record a batch before any of its runs is scored.
+def register(ledger: Ledger, stage: Stage) -> str:
+    """Record a stage before any of its runs is scored.
 
     The event holds the question, the design with its aliases, every run's
     pipelines, the anchors with the scores they have now (their fits are retracted,
-    so the batch's run fits them again), the deciding response, the
+    so the stage's run fits them again), the deciding response, the
     rule and the power statement: the chance the read nominates at each effect size
-    in ``batch.effects``, the share of studies that nominate with nothing true, and
+    in ``stage.effects``, the share of studies that nominate with nothing true, and
     the passengers. Each factor is recorded with its absolute levels and the count
     of options it has had so far.
 
@@ -467,45 +467,45 @@ def register(ledger: Ledger, batch: Batch) -> str:
     ----------
     ledger : Ledger
         The study's ledger.
-    batch : Batch
-        The batch to register.
+    stage : Stage
+        The stage to register.
 
     Returns
     -------
     str
-        The batch's event id; registering the same batch again returns it and
+        The stage's event id; registering the same stage again returns it and
         writes nothing.
 
     Raises
     ------
     Refused
         When a factor is neither numeric nor categorical, a variant changes
-        nothing, the design's factors are not the batch's, a new run already has a
-        score under the evaluation, the backbone has an earlier batch and no anchor
+        nothing, the design's factors are not the stage's, a new run already has a
+        score under the evaluation, the backbone has an earlier stage and no anchor
         is named, an anchor has no score, the name is taken on the backbone by a
-        batch with other runs, another rule or another deciding response, the
+        stage with other runs, another rule or another deciding response, the
         deciding metric is not one the scorer declares, or the windows cannot serve
         the rule.
     """
-    evaluation = _resolved(ledger, batch.evaluation)
-    _refuse_declaration(batch)
+    evaluation = _resolved(ledger, stage.evaluation)
+    _refuse_declaration(stage)
     backbone = _backbone(ledger, evaluation)
-    if ledger.events(type=Event.BATCH, stream=backbone, key=batch.name):
-        return _registered(ledger, batch)["id"]
-    layout = batch.layout
+    if ledger.events(type=Event.STAGE, stream=backbone, key=stage.name):
+        return _registered(ledger, stage)["id"]
+    layout = stage.layout
     labels, days = _windows(ledger, evaluation)
     table = reads.power(
-        [f.column for f in batch.factors],
+        [f.column for f in stage.factors],
         len(days),
-        batch.spread,
-        batch.effects,
-        batch.rule,
-        real=batch.real,
-        persistence=batch.persistence,
+        stage.spread,
+        stage.effects,
+        stage.rule,
+        real=stage.real,
+        persistence=stage.persistence,
         days=days,
     )
-    replicates = batch.replicates
-    earlier = _batches(ledger, backbone)
+    replicates = stage.replicates
+    earlier = _stages(ledger, backbone)
     known = {
         pipeline
         for event in earlier
@@ -513,8 +513,8 @@ def register(ledger: Ledger, batch: Batch) -> str:
         for pipeline in run["seeds"].values()
     }
     reference = set(p.id for p in replicates[layout.reference].values())
-    scored = _scores(ledger, evaluation.id, [p.id for p in batch.pipelines])
-    held = _anchor_scores(ledger, evaluation.id, earlier, batch.anchors)
+    scored = _scores(ledger, evaluation.id, [p.id for p in stage.pipelines])
+    held = _anchor_scores(ledger, evaluation.id, earlier, stage.anchors)
     fresh = [
         p
         for row in replicates
@@ -524,34 +524,34 @@ def register(ledger: Ledger, batch: Batch) -> str:
     seen = [p.name or p.id for p in fresh if p.id in scored]
     if seen:
         raise Refused(
-            f"batch {batch.name}: runs {seen} already have scores under evaluation "
-            f"{evaluation.id}. A batch is registered before its runs are scored; "
-            "runs an earlier batch registered are carried, and these are in none"
+            f"stage {stage.name}: runs {seen} already have scores under evaluation "
+            f"{evaluation.id}. A stage is registered before its runs are scored; "
+            "runs an earlier stage registered are carried, and these are in none"
         )
-    if earlier and not batch.anchors:
+    if earlier and not stage.anchors:
         raise Refused(
-            f"batch {batch.name}: the backbone has {len(earlier)} earlier batches "
+            f"stage {stage.name}: the backbone has {len(earlier)} earlier stages "
             "and this one names no anchors. List a few earlier runs as anchors, so "
             "the read can check that they still reproduce"
         )
-    unscored = [p.name or p.id for p in batch.anchors if p.id not in held]
+    unscored = [p.name or p.id for p in stage.anchors if p.id not in held]
     if unscored:
         raise Refused(
-            f"batch {batch.name}: anchors {unscored} have no score under this "
-            "backbone's evaluations; an anchor is a run an earlier batch scored"
+            f"stage {stage.name}: anchors {unscored} have no score under this "
+            "backbone's evaluations; an anchor is a run an earlier stage scored"
         )
     aliases = layout.aliases()
-    combinations = batch.combinations
+    combinations = stage.combinations
     levels = layout.levels.tolist()
     payload = {
-        "name": batch.name,
-        "question": batch.question,
+        "name": stage.name,
+        "question": stage.question,
         "evaluation": evaluation.id,
-        "reference": batch.reference.id,
-        "deciding": batch.deciding,
-        "responses": [dataclasses.asdict(r) for r in batch.responses],
-        "rule": dataclasses.asdict(batch.rule),
-        "factors": [_factor_payload(batch.reference, f) for f in batch.factors],
+        "reference": stage.reference.id,
+        "deciding": stage.deciding,
+        "responses": [dataclasses.asdict(r) for r in stage.responses],
+        "rule": dataclasses.asdict(stage.rule),
+        "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
         "design": {
             "levels": layout.levels.tolist(),
             "reference": layout.reference,
@@ -566,8 +566,8 @@ def register(ledger: Ledger, batch: Batch) -> str:
                 "name": combinations[i].name,
                 "levels": dict(zip(layout.factors, levels[i], strict=True)),
                 "said": {
-                    f.name: _said(batch.reference, f, f.variant(code))
-                    for f, code in zip(batch.factors, levels[i], strict=True)
+                    f.name: _said(stage.reference, f, f.variant(code))
+                    for f, code in zip(stage.factors, levels[i], strict=True)
                 },
                 "seeds": {str(seed): p.id for seed, p in row.items()},
                 "carried": all(p.id in known for p in row.values()),
@@ -576,72 +576,72 @@ def register(ledger: Ledger, batch: Batch) -> str:
         ],
         "anchors": [
             {"pipeline": p.id, "name": p.name, "score": held[p.id]["id"]}
-            for p in batch.anchors
+            for p in stage.anchors
         ],
         "windows": [
             {"label": label, "days": int(n)}
             for label, n in zip(labels, days, strict=True)
         ],
         "power": {
-            "spread": batch.spread,
-            "persistence": batch.persistence,
-            "real": batch.real,
+            "spread": stage.spread,
+            "persistence": stage.persistence,
+            "real": stage.real,
             "table": [dataclasses.asdict(row) for row in table],
         },
     }
-    batch_id = identity.content_hash({"batch": payload})
-    ledger.append(Event.BATCH, backbone, batch.name, payload, id=batch_id)
-    for factor in batch.factors:
-        _register_factor(ledger, backbone, batch, factor)
-    if batch.anchors:
+    stage_id = identity.content_hash({"stage": payload})
+    ledger.append(Event.STAGE, backbone, stage.name, payload, id=stage_id)
+    for factor in stage.factors:
+        _register_factor(ledger, backbone, stage, factor)
+    if stage.anchors:
         note(
             ledger,
-            f"anchor of batch {batch.name}: fitted again to check it reproduces",
-            about=[p.id for p in batch.anchors],
+            f"anchor of stage {stage.name}: fitted again to check it reproduces",
+            about=[p.id for p in stage.anchors],
             tag="retract",
         )
-    return batch_id
+    return stage_id
 
 
-def registration(ledger: Ledger, batch: Batch) -> dict[str, Any]:
-    """A registered batch as its event holds it: the question, the factors with
+def registration(ledger: Ledger, stage: Stage) -> dict[str, Any]:
+    """A registered stage as its event holds it: the question, the factors with
     their absolute levels, the design with its aliases, the runs, the anchors, the
     rule, the windows and the power statement.
 
     Raises
     ------
     Refused
-        When the batch is not registered, or declares other runs, another rule or
+        When the stage is not registered, or declares other runs, another rule or
         another deciding response than it registered.
     """
-    return _registered(ledger, batch)["payload"]
+    return _registered(ledger, stage)["payload"]
 
 
-def power_statement(ledger: Ledger, batch: Batch) -> tuple[Power, ...]:
-    """The power table a registered batch committed to.
+def power_statement(ledger: Ledger, stage: Stage) -> tuple[Power, ...]:
+    """The power table a registered stage committed to.
 
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    payload = _registered(ledger, batch)["payload"]
+    payload = _registered(ledger, stage)["payload"]
     return tuple(Power(**row) for row in payload["power"]["table"])
 
 
-def anchors(ledger: Ledger, batch: Batch) -> tuple[Anchor, ...]:
-    """Check each anchor of a registered batch against the score it had then.
+def anchors(ledger: Ledger, stage: Stage) -> tuple[Anchor, ...]:
+    """Check each anchor of a registered stage against the score it had then.
 
-    Registering a batch retracts its anchors' fits, so the batch's run fits them
+    Registering a stage retracts its anchors' fits, so the stage's run fits them
     again under new ids. An anchor reproduces when every fold's predictions are
     byte for byte the ones behind the score it had at registration.
 
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    event = _registered(ledger, batch)
+    event = _registered(ledger, stage)
     evaluation = event["payload"]["evaluation"]
     listed = event["payload"]["anchors"]
     now = _scores(ledger, evaluation, [a["pipeline"] for a in listed])
@@ -659,8 +659,8 @@ def anchors(ledger: Ledger, batch: Batch) -> tuple[Anchor, ...]:
     return tuple(out)
 
 
-def read(ledger: Ledger, batch: Batch) -> BatchRead:
-    """Read a registered batch once, by its registered rule.
+def read(ledger: Ledger, stage: Stage) -> StageRead:
+    """Read a registered stage once, by its registered rule.
 
     Each run's response in each window is the mean over its seeds. The deciding
     response is read by ``ml_lab.reads.read``; every response is read into the
@@ -671,41 +671,41 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
     ----------
     ledger : Ledger
         The study's ledger.
-    batch : Batch
-        The batch, as registered.
+    stage : Stage
+        The stage, as registered.
 
     Returns
     -------
-    BatchRead
+    StageRead
         The read, as recorded.
 
     Raises
     ------
     Refused
-        When the batch is not registered or was changed since, was read before
+        When the stage is not registered or was changed since, was read before
         (``recorded`` returns that read), a run has no score, the runs' scores do
         not share the registered windows, or an anchor has not reproduced.
     """
-    event = _registered(ledger, batch)
+    event = _registered(ledger, stage)
     payload = event["payload"]
     evaluation = payload["evaluation"]
     backbone = event["stream"]
     before = [
-        e for e in _reads(ledger, backbone) if e["payload"]["batch"] == event["id"]
+        e for e in _reads(ledger, backbone) if e["payload"]["stage"] == event["id"]
     ]
     if before:
         raise Refused(
-            f"batch {batch.name} was read already: {before[0]['payload']['outcome']}"
-            ". A batch is read once; ml_lab.batches.recorded returns that read"
+            f"stage {stage.name} was read already: {before[0]['payload']['outcome']}"
+            ". A stage is read once; ml_lab.stages.recorded returns that read"
         )
-    checks = anchors(ledger, batch)
+    checks = anchors(ledger, stage)
     failed = [a for a in checks if a.state != Anchored.REPRODUCED]
     if failed:
         said = "; ".join(f"{a.name or a.pipeline} {a.state} {a.detail}" for a in failed)
         raise Refused(
-            f"batch {batch.name}: anchors do not reproduce ({said.strip()}). The "
-            "batch's runs count only once the earlier runs come back exactly: lab "
-            "run the batch's pipelines to refit one not refitted, and for one that "
+            f"stage {stage.name}: anchors do not reproduce ({said.strip()}). The "
+            "stage's runs count only once the earlier runs come back exactly: lab "
+            "run the stage's pipelines to refit one not refitted, and for one that "
             "differs find what changed in the code, the data or the environment"
         )
     rows = [list(run["seeds"].values()) for run in payload["runs"]]
@@ -717,40 +717,40 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
     ]
     if missing:
         raise Refused(
-            f"batch {batch.name}: runs {missing} have no score under evaluation "
-            f"{evaluation}; lab run the batch's pipelines first"
+            f"stage {stage.name}: runs {missing} have no score under evaluation "
+            f"{evaluation}; lab run the stage's pipelines first"
         )
     labels = tuple(w["label"] for w in payload["windows"])
     days = tuple(w["days"] for w in payload["windows"])
-    metrics = _metrics(batch, scored, rows)
-    tables = {m: _table(scored, rows, m, labels, batch.name) for m in metrics}
-    directions = batch.evaluation.scorer.directions
-    layout = batch.layout
+    metrics = _metrics(stage, scored, rows)
+    tables = {m: _table(scored, rows, m, labels, stage.name) for m in metrics}
+    directions = stage.evaluation.scorer.directions
+    layout = stage.layout
     result = reads.read(
         layout,
-        _seed_mean(tables[batch.deciding]),
+        _seed_mean(tables[stage.deciding]),
         days,
-        batch.rule,
-        directions.get(batch.deciding, "max"),
+        stage.rule,
+        directions.get(stage.deciding, "max"),
     )
-    fixed = tuple(r.metric for r in batch.responses if r.fixed)
+    fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
     free = {m: t for m, t in means.items() if m not in fixed}
-    described = reads.grid(layout, free, days, batch.rule, directions)
+    described = reads.grid(layout, free, days, stage.rule, directions)
     if fixed:
         held = {m: t for m, t in means.items() if m in fixed}
-        shown = reads.grid(layout, held, days, batch.rule, directions).effects
+        shown = reads.grid(layout, held, days, stage.rule, directions).effects
         described = dataclasses.replace(
             described, effects={m: (described.effects | shown)[m] for m in means}
         )
     earlier = _reads(ledger, backbone)
-    bars = [e["payload"]["bar"] for e in earlier] + [batch.rule.bar]
-    combination = batch.combination([result.chosen[f.name] for f in batch.factors])
-    out = BatchRead(
-        batch=event["id"],
-        name=batch.name,
+    bars = [e["payload"]["bar"] for e in earlier] + [stage.rule.bar]
+    combination = stage.combination([result.chosen[f.name] for f in stage.factors])
+    out = StageRead(
+        stage=event["id"],
+        name=stage.name,
         evaluation=evaluation,
-        deciding=batch.deciding,
+        deciding=stage.deciding,
         labels=labels,
         days=days,
         read=result,
@@ -760,36 +760,36 @@ def read(ledger: Ledger, batch: Batch) -> BatchRead:
         looks=len(bars),
         false_expected=float(sum(1 - bar for bar in bars)),
         copies=_copies(ledger, scored, payload["runs"]),
-        seed_sd=_seed_sd(tables[batch.deciding]),
+        seed_sd=_seed_sd(tables[stage.deciding]),
         levels={
-            f.name: _said(batch.reference, f, f.variant(result.chosen[f.name]))
-            for f in batch.factors
+            f.name: _said(stage.reference, f, f.variant(result.chosen[f.name]))
+            for f in stage.factors
         },
         combination=combination.id,
     )
-    ledger.append(Event.READ, backbone, batch.name, _packed(out, batch.rule))
-    return recorded(ledger, batch) or out
+    ledger.append(Event.READ, backbone, stage.name, _packed(out, stage.rule))
+    return recorded(ledger, stage) or out
 
 
-def recorded(ledger: Ledger, batch: Batch) -> BatchRead | None:
-    """A registered batch's read as it was recorded, or None before the read. It
+def recorded(ledger: Ledger, stage: Stage) -> StageRead | None:
+    """A registered stage's read as it was recorded, or None before the read. It
     reads no score, so printing a report again is not another look.
 
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    event = _registered(ledger, batch)
+    event = _registered(ledger, stage)
     found = [
         e
         for e in _reads(ledger, event["stream"])
-        if e["payload"]["batch"] == event["id"]
+        if e["payload"]["stage"] == event["id"]
     ]
     return _unpacked(found[0]) if found else None
 
 
-def fitted(ledger: Ledger, batch: Batch) -> Fitted | None:
+def fitted(ledger: Ledger, stage: Stage) -> Fitted | None:
     """The nominated combination's own result against the reference's, window by
     window, once both are scored; None before the read, before the fit, and when
     no factor moved.
@@ -800,18 +800,18 @@ def fitted(ledger: Ledger, batch: Batch) -> Fitted | None:
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    result = recorded(ledger, batch)
+    result = recorded(ledger, stage)
     if result is None or not any(result.read.chosen.values()):
         return None
-    gap = _gain(ledger, batch, result, result.evaluation, result.labels)
+    gap = _gain(ledger, stage, result, result.evaluation, result.labels)
     if gap is None:
         return None
     return Fitted(_weighted("combination", gap, result.days), result.read.predicted)
 
 
-def forward(ledger: Ledger, batch: Batch) -> Forward | None:
+def forward(ledger: Ledger, stage: Stage) -> Forward | None:
     """The nominated combination on the windows that came after its read.
 
     Rows appended to the dataset add windows no read has seen. Once the reference
@@ -823,8 +823,8 @@ def forward(ledger: Ledger, batch: Batch) -> Forward | None:
     ----------
     ledger : Ledger
         The study's ledger.
-    batch : Batch
-        A batch that was read; its evaluation resolves to the newest dataset.
+    stage : Stage
+        A stage that was read; its evaluation resolves to the newest dataset.
 
     Returns
     -------
@@ -836,17 +836,17 @@ def forward(ledger: Ledger, batch: Batch) -> Forward | None:
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    result = recorded(ledger, batch)
+    result = recorded(ledger, stage)
     if result is None or not any(result.read.chosen.values()):
         return None
-    evaluation = _resolved(ledger, batch.evaluation)
+    evaluation = _resolved(ledger, stage.evaluation)
     labels, days = _windows(ledger, evaluation)
     new = [i for i, label in enumerate(labels) if label not in result.labels]
     if evaluation.id == result.evaluation or not new:
         return None
-    gap = _gain(ledger, batch, result, evaluation.id, labels)
+    gap = _gain(ledger, stage, result, evaluation.id, labels)
     if gap is None:
         return None
     old = [i for i in range(len(labels)) if i not in new]
@@ -859,25 +859,25 @@ def forward(ledger: Ledger, batch: Batch) -> Forward | None:
         _weighted("combination", gap[new], [days[i] for i in new]),
         before,
     )
-    event = _registered(ledger, batch)
+    event = _registered(ledger, stage)
     seen = [
         e
         for e in ledger.events(type=Event.READ, stream=event["stream"])
         if e["payload"]["kind"] == "forward"
-        and e["payload"]["batch"] == event["id"]
+        and e["payload"]["stage"] == event["id"]
         and e["payload"]["evaluation"] == evaluation.id
     ]
     if not seen:
         ledger.append(
             Event.READ,
             event["stream"],
-            batch.name,
+            stage.name,
             {
                 "kind": "forward",
-                "batch": event["id"],
-                "name": batch.name,
+                "stage": event["id"],
+                "name": stage.name,
                 "evaluation": evaluation.id,
-                "deciding": batch.deciding,
+                "deciding": stage.deciding,
                 "labels": list(found.labels),
                 "days": list(found.days),
                 "gain": _effect_out(found.gain),
@@ -888,8 +888,8 @@ def forward(ledger: Ledger, batch: Batch) -> Forward | None:
     return found
 
 
-def forwarded(ledger: Ledger, batch: Batch) -> Forward | None:
-    """The newest forward read a batch has on record, or None when it has none.
+def forwarded(ledger: Ledger, stage: Stage) -> Forward | None:
+    """The newest forward read a stage has on record, or None when it has none.
 
     It reads no score and writes nothing, so a report can print it; ``forward``
     is the call that looks at new windows and records what it finds.
@@ -897,13 +897,13 @@ def forwarded(ledger: Ledger, batch: Batch) -> Forward | None:
     Raises
     ------
     Refused
-        When the batch is not registered.
+        When the stage is not registered.
     """
-    event = _registered(ledger, batch)
+    event = _registered(ledger, stage)
     seen = [
         e["payload"]
         for e in ledger.events(type=Event.READ, stream=event["stream"])
-        if e["payload"]["kind"] == "forward" and e["payload"]["batch"] == event["id"]
+        if e["payload"]["kind"] == "forward" and e["payload"]["stage"] == event["id"]
     ]
     if not seen:
         return None
@@ -917,8 +917,8 @@ def forwarded(ledger: Ledger, batch: Batch) -> Forward | None:
     )
 
 
-def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]:
-    """Each factor two read batches share, with its effect in both.
+def carried(ledger: Ledger, earlier: Stage, later: Stage) -> tuple[Carried, ...]:
+    """Each factor two read stages share, with its effect in both.
 
     When a recipe is established the reference moves to it and the next design is
     centred there. An effect measured around the old reference is expected to hold
@@ -930,25 +930,25 @@ def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]
     ----------
     ledger : Ledger
         The study's ledger.
-    earlier, later : Batch
-        Two batches of one backbone, both read.
+    earlier, later : Stage
+        Two stages of one backbone, both read.
 
     Returns
     -------
     tuple[Carried, ...]
         One row per numeric factor and per shared option, over the windows both
-        batches read; empty when they share no factor or fewer than two windows.
+        stages read; empty when they share no factor or fewer than two windows.
 
     Raises
     ------
     Refused
-        When a batch is not registered or not read.
+        When a stage is not registered or not read.
     """
     events = [_registered(ledger, earlier), _registered(ledger, later)]
     found = [recorded(ledger, earlier), recorded(ledger, later)]
     if found[0] is None or found[1] is None:
         raise Refused(
-            f"carried compares two batches that were read; {earlier.name} or "
+            f"carried compares two stages that were read; {earlier.name} or "
             f"{later.name} was not"
         )
     first, second = found[0], found[1]
@@ -988,20 +988,20 @@ def carried(ledger: Ledger, earlier: Batch, later: Batch) -> tuple[Carried, ...]
     return tuple(sorted(out, key=lambda row: (row.factor, row.level)))
 
 
-def run_scores(ledger: Ledger, batch: Batch) -> list[dict[int, dict[str, Any]]]:
-    """Per row of a read batch's design, each seed's score event: what a
-    description of the batch is built from.
+def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
+    """Per row of a read stage's design, each seed's score event: what a
+    description of the stage is built from.
 
     Raises
     ------
     Refused
-        When the batch is not registered, or was not read: its scores are
+        When the stage is not registered, or was not read: its scores are
         described after the one read, not looked at before it.
     """
-    event = _registered(ledger, batch)
-    if recorded(ledger, batch) is None:
+    event = _registered(ledger, stage)
+    if recorded(ledger, stage) is None:
         raise Refused(
-            f"batch {batch.name} was not read; its runs are described after the "
+            f"stage {stage.name} was not read; its runs are described after the "
             "read, by the rule it registered"
         )
     runs = event["payload"]["runs"]
@@ -1037,7 +1037,7 @@ def settle(
     Raises
     ------
     Refused
-        When the status is unknown, the text is blank, or no batch on the backbone
+        When the status is unknown, the text is blank, or no stage on the backbone
         registered the factor.
     """
     backbone = _backbone(ledger, _resolved(ledger, evaluation))
@@ -1047,18 +1047,18 @@ def settle(
             f"settle takes a factor registered on evaluation {backbone}, a status "
             f"among {Status.ALL} and a reason; got {factor!r}, {status!r}"
         )
-    payload = {**events[-1]["payload"], "status": status, "text": text, "batch": None}
+    payload = {**events[-1]["payload"], "status": status, "text": text, "stage": None}
     return ledger.append(Event.FACTOR, backbone, factor, payload)
 
 
 def looks(ledger: Ledger, evaluation: Evaluation) -> list[dict[str, Any]]:
-    """The batch reads a backbone's days have had, oldest first: per read the batch,
+    """The stage reads a backbone's days have had, oldest first: per read the stage,
     when, its bar and its outcome.
     """
     backbone = _backbone(ledger, _resolved(ledger, evaluation))
     return [
         {
-            "batch": e["payload"]["name"],
+            "stage": e["payload"]["name"],
             "at": e["at"],
             "actor": e["actor"],
             "bar": e["payload"]["bar"],
@@ -1068,9 +1068,9 @@ def looks(ledger: Ledger, evaluation: Evaluation) -> list[dict[str, Any]]:
     ]
 
 
-def seed_spread(seed_sd: float, batch: Batch) -> float:
+def seed_spread(seed_sd: float, stage: Stage) -> float:
     """The spread of an effect across windows that seed noise alone would give: a
-    floor for ``Batch.spread`` when no earlier batch has measured it.
+    floor for ``Stage.spread`` when no earlier stage has measured it.
 
     A numeric factor's effect is half the difference of two means of half the
     factorial runs each. Effects also vary between windows for real, which this
@@ -1080,23 +1080,23 @@ def seed_spread(seed_sd: float, batch: Batch) -> float:
     ----------
     seed_sd : float
         The standard deviation between seeds of one run in one window, as
-        ``BatchRead.seed_sd`` reports or as replicates of the reference show.
-    batch : Batch
-        The batch about to be registered, for its runs and seeds.
+        ``StageRead.seed_sd`` reports or as replicates of the reference show.
+    stage : Stage
+        The stage about to be registered, for its runs and seeds.
 
     Returns
     -------
     float
         The floor, for the factor kind with the larger one.
     """
-    layout = batch.layout
+    layout = stage.layout
     runs = len(layout.signs)
-    seeds = max(len(batch.seeds), 1) if batch.seeded else 1
+    seeds = max(len(stage.seeds), 1) if stage.seeded else 1
     numeric = seed_sd / np.sqrt(runs * seeds)
     least = min(
         (
             int((layout.factorial[:, j] == code).sum())
-            for j, f in enumerate(batch.factors)
+            for j, f in enumerate(stage.factors)
             if not f.numeric
             for code in (0, *f.codes)
         ),
@@ -1118,7 +1118,7 @@ def _resolved(ledger: Ledger, evaluation: Evaluation) -> Evaluation:
 
 def _backbone(ledger: Ledger, evaluation: Evaluation) -> str:
     """The id a study's record is kept under: the evaluation on the oldest dataset
-    its dataset extends, so appended rows keep the batches, the factors and the
+    its dataset extends, so appended rows keep the stages, the factors and the
     count of reads.
     """
     chain = lineage(ledger, evaluation.dataset_id)
@@ -1126,8 +1126,8 @@ def _backbone(ledger: Ledger, evaluation: Evaluation) -> str:
     return dataclasses.replace(evaluation, dataset_id=root).id
 
 
-def _refuse_declaration(batch: Batch):
-    for factor in batch.factors:
+def _refuse_declaration(stage: Stage):
+    for factor in stage.factors:
         sides = (factor.low is not None) + (factor.high is not None)
         if sides == 1 or (sides and factor.options) or not (sides or factor.options):
             raise Refused(
@@ -1135,7 +1135,7 @@ def _refuse_declaration(batch: Batch):
                 "options for a categorical one"
             )
         moved = [
-            sorted(changes(batch.reference, v))
+            sorted(changes(stage.reference, v))
             for code in factor.codes
             if (v := factor.variant(code)) is not None
         ]
@@ -1149,32 +1149,32 @@ def _refuse_declaration(batch: Batch):
                 f"factor {factor.name}: low moves {moved[0]} and high moves "
                 f"{moved[1]}; a numeric factor moves the same fields both ways"
             )
-    names = tuple(f.name for f in batch.factors)
-    if batch.layout.factors != names:
+    names = tuple(f.name for f in stage.factors)
+    if stage.layout.factors != names:
         raise Refused(
-            f"batch {batch.name}: the design is over {batch.layout.factors}, the "
-            f"batch's factors are {names}"
+            f"stage {stage.name}: the design is over {stage.layout.factors}, the "
+            f"stage's factors are {names}"
         )
-    columns = [f.column for f in batch.factors]
-    if list(batch.layout.columns) != columns:
+    columns = [f.column for f in stage.factors]
+    if list(stage.layout.columns) != columns:
         raise Refused(
-            f"batch {batch.name}: the design's factors differ in kind or options "
-            "from the batch's"
+            f"stage {stage.name}: the design's factors differ in kind or options "
+            "from the stage's"
         )
-    if batch.deciding not in batch.evaluation.scorer.directions:
+    if stage.deciding not in stage.evaluation.scorer.directions:
         raise Refused(
-            f"batch {batch.name}: the deciding metric {batch.deciding!r} has no "
-            f"direction in the scorer's: {sorted(batch.evaluation.scorer.directions)}"
+            f"stage {stage.name}: the deciding metric {stage.deciding!r} has no "
+            f"direction in the scorer's: {sorted(stage.evaluation.scorer.directions)}"
         )
-    if batch.seeded is None and (batch.seeds or batch.reference_seeds):
+    if stage.seeded is None and (stage.seeds or stage.reference_seeds):
         raise Refused(
-            f"batch {batch.name}: seeds need seeded(pipeline, seed), which declares "
+            f"stage {stage.name}: seeds need seeded(pipeline, seed), which declares "
             "a replicate"
         )
-    if not batch.effects:
+    if not stage.effects:
         raise Refused(
-            f"batch {batch.name}: name the effect sizes worth finding in effects, so "
-            "the power statement says what this batch can show"
+            f"stage {stage.name}: name the effect sizes worth finding in effects, so "
+            "the power statement says what this stage can show"
         )
 
 
@@ -1241,8 +1241,8 @@ def _said(reference: Pipeline, factor: Factor, variant: Pipeline | None) -> str:
     return f"option {factor.options.index(variant) + 1}"
 
 
-def _register_factor(ledger: Ledger, backbone: str, batch: Batch, factor: Factor):
-    payload = _factor_payload(batch.reference, factor)
+def _register_factor(ledger: Ledger, backbone: str, stage: Stage, factor: Factor):
+    payload = _factor_payload(stage.reference, factor)
     earlier = ledger.events(type=Event.FACTOR, stream=backbone, key=factor.name)
     tried = {
         json.dumps(level, sort_keys=True, default=str)
@@ -1259,21 +1259,21 @@ def _register_factor(ledger: Ledger, backbone: str, batch: Batch, factor: Factor
         {
             **payload,
             "status": Status.OPEN,
-            "text": batch.question,
-            "batch": batch.name,
+            "text": stage.question,
+            "stage": stage.name,
             "tried": len(tried),
         },
     )
 
 
-def _batches(ledger: Ledger, backbone: str) -> list[dict[str, Any]]:
-    return ledger.events(type=Event.BATCH, stream=backbone)
+def _stages(ledger: Ledger, backbone: str) -> list[dict[str, Any]]:
+    return ledger.events(type=Event.STAGE, stream=backbone)
 
 
 def _reads(ledger: Ledger, backbone: str) -> list[dict[str, Any]]:
-    """The batch reads on a backbone, oldest first; a forward read is not one."""
+    """The stage reads on a backbone, oldest first; a forward read is not one."""
     events = ledger.events(type=Event.READ, stream=backbone)
-    return [e for e in events if e["payload"]["kind"] == "batch"]
+    return [e for e in events if e["payload"]["kind"] == "stage"]
 
 
 def _anchor_scores(
@@ -1282,8 +1282,8 @@ def _anchor_scores(
     earlier: list[dict[str, Any]],
     listed: Sequence[Pipeline],
 ) -> dict[str, dict[str, Any]]:
-    """Per anchor that has one, its latest score under the batch's evaluation or,
-    failing that, under the newest earlier batch's that scored it.
+    """Per anchor that has one, its latest score under the stage's evaluation or,
+    failing that, under the newest earlier stage's that scored it.
     """
     ids = [p.id for p in listed]
     out: dict[str, dict[str, Any]] = {}
@@ -1294,55 +1294,55 @@ def _anchor_scores(
     return out
 
 
-def _registered(ledger: Ledger, batch: Batch) -> dict[str, Any]:
-    backbone = _backbone(ledger, _resolved(ledger, batch.evaluation))
-    found = ledger.events(type=Event.BATCH, stream=backbone, key=batch.name)
+def _registered(ledger: Ledger, stage: Stage) -> dict[str, Any]:
+    backbone = _backbone(ledger, _resolved(ledger, stage.evaluation))
+    found = ledger.events(type=Event.STAGE, stream=backbone, key=stage.name)
     if not found:
         raise Refused(
-            f"batch {batch.name} is not registered on evaluation {backbone}; "
+            f"stage {stage.name} is not registered on evaluation {backbone}; "
             "register it before its runs are scored"
         )
     event = found[-1]
-    held, now = _committed(event["payload"]), _declared(batch)
+    held, now = _committed(event["payload"]), _declared(stage)
     changed = [part for part in now if held[part] != now[part]]
     if changed:
         raise Refused(
-            f"batch {batch.name} declares other {', '.join(changed)} than it "
-            "registered. A registered batch does not change; register the new one "
+            f"stage {stage.name} declares other {', '.join(changed)} than it "
+            "registered. A registered stage does not change; register the new one "
             "under a new name"
         )
     return event
 
 
-def _declared(batch: Batch) -> dict[str, Any]:
-    """What a batch commits to at registration, by part, from its declaration
-    alone: the parts a read, a report or a power statement takes from the batch.
+def _declared(stage: Stage) -> dict[str, Any]:
+    """What a stage commits to at registration, by part, from its declaration
+    alone: the parts a read, a report or a power statement takes from the stage.
     """
-    layout = batch.layout
+    layout = stage.layout
     return {
-        "question": batch.question,
-        "reference": batch.reference.id,
-        "factors": [_factor_payload(batch.reference, f) for f in batch.factors],
+        "question": stage.question,
+        "reference": stage.reference.id,
+        "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
         "design": [layout.levels.tolist(), layout.reference],
         "runs": [
-            {str(seed): p.id for seed, p in row.items()} for row in batch.replicates
+            {str(seed): p.id for seed, p in row.items()} for row in stage.replicates
         ],
-        "anchors": [p.id for p in batch.anchors],
-        "deciding response": batch.deciding,
-        "responses": [dataclasses.asdict(r) for r in batch.responses],
-        "rule": dataclasses.asdict(batch.rule),
+        "anchors": [p.id for p in stage.anchors],
+        "deciding response": stage.deciding,
+        "responses": [dataclasses.asdict(r) for r in stage.responses],
+        "rule": dataclasses.asdict(stage.rule),
         "power inputs": [
-            float(batch.spread),
-            float(batch.persistence),
-            int(batch.real),
-            [float(e) for e in batch.effects],
+            float(stage.spread),
+            float(stage.persistence),
+            int(stage.real),
+            [float(e) for e in stage.effects],
         ],
     }
 
 
 def _committed(payload: dict[str, Any]) -> dict[str, Any]:
     """The same parts as ``_declared``, from a registration's payload. The power
-    table's first row is the case with nothing true, which no batch declares.
+    table's first row is the case with nothing true, which no stage declares.
     """
     power = payload["power"]
     return {
@@ -1404,18 +1404,18 @@ def _blob(ledger: Ledger, prediction: str) -> str:
 
 
 def _metrics(
-    batch: Batch, scored: dict[str, dict[str, Any]], rows: list[list[str]]
+    stage: Stage, scored: dict[str, dict[str, Any]], rows: list[list[str]]
 ) -> list[str]:
     """The responses to read, the deciding one first."""
     held = list(scored[rows[0][0]]["payload"]["folds"][0]["metrics"])
-    named = [r.metric for r in batch.responses] or held
-    unknown = [m for m in (batch.deciding, *named) if m not in held]
+    named = [r.metric for r in stage.responses] or held
+    unknown = [m for m in (stage.deciding, *named) if m not in held]
     if unknown:
         raise Refused(
-            f"batch {batch.name}: responses {unknown} are not among the scorer's "
+            f"stage {stage.name}: responses {unknown} are not among the scorer's "
             f"metrics {held}"
         )
-    return list(dict.fromkeys((batch.deciding, *named)))
+    return list(dict.fromkeys((stage.deciding, *named)))
 
 
 def _table(
@@ -1435,8 +1435,8 @@ def _table(
             folds = scored[pipeline]["payload"]["folds"]
             if [f["label"] for f in folds] != list(labels):
                 raise Refused(
-                    f"batch {name}: a run's score has windows "
-                    f"{[f['label'] for f in folds]}, the batch registered "
+                    f"stage {name}: a run's score has windows "
+                    f"{[f['label'] for f in folds]}, the stage registered "
                     f"{list(labels)}"
                 )
             out[i, j] = [f["metrics"][metric] for f in folds]
@@ -1445,8 +1445,8 @@ def _table(
 
 def _gain(
     ledger: Ledger,
-    batch: Batch,
-    result: BatchRead,
+    stage: Stage,
+    result: StageRead,
     evaluation: str,
     labels: Sequence[str],
 ) -> np.ndarray | None:
@@ -1454,15 +1454,15 @@ def _gain(
     window of an evaluation, signed so that positive is better; None while either
     has a seed without a score there.
     """
-    chosen = [p.id for p in batch.nominated(result.read.chosen).values()]
-    reference = [p.id for p in batch.replicates[batch.layout.reference].values()]
+    chosen = [p.id for p in stage.nominated(result.read.chosen).values()]
+    reference = [p.id for p in stage.replicates[stage.layout.reference].values()]
     scored = _scores(ledger, evaluation, chosen + reference)
     if any(p not in scored for p in chosen + reference):
         return None
-    table = _table(scored, [chosen, reference], batch.deciding, labels, batch.name)
+    table = _table(scored, [chosen, reference], stage.deciding, labels, stage.name)
     means = _seed_mean(table)
-    directions = batch.evaluation.scorer.directions
-    sign = -1 if directions.get(batch.deciding) == "min" else 1
+    directions = stage.evaluation.scorer.directions
+    sign = -1 if directions.get(stage.deciding) == "min" else 1
     return sign * (means[0] - means[1])
 
 
@@ -1493,7 +1493,7 @@ def _shared_levels(
     first: dict[str, Any], second: dict[str, Any]
 ) -> list[tuple[str, str, tuple[float, float], tuple[int, int]]]:
     """What two registrations of one factor can be compared on: per comparison its
-    level, its unit, each batch's divisor and each batch's level index.
+    level, its unit, each stage's divisor and each stage's level index.
     """
     if first["numeric"] and second["numeric"]:
         steps = [_step(first), _step(second)]
@@ -1563,16 +1563,16 @@ def _copies(
     return tuple(out)
 
 
-def _packed(result: BatchRead, rule: Rule) -> dict[str, Any]:
+def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
     """A read as the JSON its event holds; an infinite value is stored as text,
     since the log stores a non-finite float as null.
     """
     held = result.read
     return {
-        "kind": "batch",
+        "kind": "stage",
         "bar": rule.bar,
         "outcome": held.outcome,
-        "batch": result.batch,
+        "stage": result.stage,
         "name": result.name,
         "evaluation": result.evaluation,
         "deciding": result.deciding,
@@ -1613,7 +1613,7 @@ def _packed(result: BatchRead, rule: Rule) -> dict[str, Any]:
     }
 
 
-def _unpacked(event: dict[str, Any]) -> BatchRead:
+def _unpacked(event: dict[str, Any]) -> StageRead:
     """A read rebuilt from its event."""
     body = event["payload"]
     held = body["read"]
@@ -1643,8 +1643,8 @@ def _unpacked(event: dict[str, Any]) -> BatchRead:
         by_chance=table["by_chance"],
         share=table["share"],
     )
-    return BatchRead(
-        batch=body["batch"],
+    return StageRead(
+        stage=body["stage"],
         name=body["name"],
         evaluation=body["evaluation"],
         deciding=body["deciding"],

@@ -404,7 +404,7 @@ def power(
         The walk-forward windows.
     spread : float
         The standard deviation of one factor's effect across windows, measured:
-        ``Read.spread`` of an earlier batch, or from replicates of the reference.
+        ``Read.spread`` of an earlier stage, or from replicates of the reference.
     effects : Sequence[float]
         The true effect sizes to try, in the metric's units.
     rule : Rule
@@ -541,7 +541,7 @@ def _contrasts(design: Design) -> tuple[np.ndarray, list[_Move]]:
         if first.factor != second.factor and abs(table[a] @ table[b]) > 1e-9:
             raise Refused(
                 f"the runs are not balanced: the contrast of {first.factor} leans "
-                f"on that of {second.factor}. A read decides on a balanced batch; "
+                f"on that of {second.factor}. A read decides on a balanced stage; "
                 "lay the runs out with ml_lab.designs and augment with fold_over "
                 "or add_factor"
             )

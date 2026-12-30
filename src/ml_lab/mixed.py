@@ -19,7 +19,7 @@ needs statsmodels: ``pip install ml-lab[mixed]``.
 
 Examples
 --------
->>> described = fit(ledger, batch, blocks=2)  # doctest: +SKIP
+>>> described = fit(ledger, stage, blocks=2)  # doctest: +SKIP
 >>> print(described.markdown())  # doctest: +SKIP
 """
 
@@ -34,9 +34,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from ml_lab import analytics, batches
-from ml_lab.batches import Batch
+from ml_lab import analytics, stages
 from ml_lab.ledger import Ledger, Refused
+from ml_lab.stages import Stage
 
 METHODS = ("powell", "lbfgs")
 AGREE = 0.01
@@ -138,16 +138,16 @@ class Mixed:
 
 
 def table(
-    ledger: Ledger, batch: Batch, metric: str | None = None, blocks: int = 1
+    ledger: Ledger, stage: Stage, metric: str | None = None, blocks: int = 1
 ) -> pl.DataFrame:
-    """A read batch as one row per run, window and block.
+    """A read stage as one row per run, window and block.
 
     Parameters
     ----------
     ledger : Ledger
         The study's ledger.
-    batch : Batch
-        A batch that was read.
+    stage : Stage
+        A stage that was read.
     metric : str, optional
         The response; the deciding one when not given.
     blocks : int, optional
@@ -167,21 +167,21 @@ def table(
     Raises
     ------
     Refused
-        When the batch is not registered or not read, or ``blocks`` is less than
+        When the stage is not registered or not read, or ``blocks`` is less than
         one.
     """
     if blocks < 1:
         raise Refused(f"blocks={blocks}: a window is cut into one or more blocks")
-    metric = metric or batch.deciding
-    levels = batch.layout.levels
-    combinations = batch.combinations
-    metrics = batch.evaluation.scorer.metrics
+    metric = metric or stage.deciding
+    levels = stage.layout.levels
+    combinations = stage.combinations
+    metrics = stage.evaluation.scorer.metrics
     rows: list[dict[str, Any]] = []
-    for i, seeds in enumerate(batches.run_scores(ledger, batch)):
-        coded = _coded(batch, levels[i])
+    for i, seeds in enumerate(stages.run_scores(ledger, stage)):
+        coded = _coded(stage, levels[i])
         plot = "|".join(
             str(int(level))
-            for factor, level in zip(batch.factors, levels[i], strict=True)
+            for factor, level in zip(stage.factors, levels[i], strict=True)
             if factor.whole
         )
         for seed, score in seeds.items():
@@ -337,12 +337,12 @@ def describe(
 
 def fit(
     ledger: Ledger,
-    batch: Batch,
+    stage: Stage,
     metric: str | None = None,
     blocks: int = 1,
     pairs: Sequence[tuple[str, str]] = (),
 ) -> Mixed:
-    """The mixed model of a read batch: ``describe`` on ``table``, every coded
+    """The mixed model of a read stage: ``describe`` on ``table``, every coded
     column a fixed effect.
 
     Raises
@@ -350,7 +350,7 @@ def fit(
     Refused
         As ``table`` and ``describe`` refuse.
     """
-    frame = table(ledger, batch, metric, blocks)
+    frame = table(ledger, stage, metric, blocks)
     known = {"combination", "seed", "window", "block", "plot", "y"}
     return describe(frame, [c for c in frame.columns if c not in known], pairs=pairs)
 
@@ -358,12 +358,12 @@ def fit(
 # Private Functions ==================================================================
 
 
-def _coded(batch: Batch, levels: Sequence[int]) -> dict[str, float]:
+def _coded(stage: Stage, levels: Sequence[int]) -> dict[str, float]:
     """A run's coded columns: a numeric factor's level index, an indicator per
     option of a categorical one.
     """
     out: dict[str, float] = {}
-    for factor, level in zip(batch.factors, levels, strict=True):
+    for factor, level in zip(stage.factors, levels, strict=True):
         if factor.numeric or len(factor.options) == 1:
             out[factor.name] = float(level)
         else:

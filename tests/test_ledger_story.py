@@ -501,7 +501,6 @@ def test_a_pipeline_name_is_a_label_and_a_config_change_is_a_new_id():
 
 def test_the_package_exports_what_a_project_imports():
     assert sorted(ml_lab.__all__) == [
-        "Batch",
         "Dataset",
         "Evaluation",
         "Factor",
@@ -515,6 +514,7 @@ def test_the_package_exports_what_a_project_imports():
         "Rule",
         "Scorer",
         "Segments",
+        "Stage",
         "changes",
         "effects",
         "factorial",

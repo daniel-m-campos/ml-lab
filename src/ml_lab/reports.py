@@ -1,16 +1,16 @@
-"""The standard report of a read batch, as markdown or one HTML page.
+"""The standard report of a read stage, as markdown or one HTML page.
 
 A report prints what the read recorded and reads no score the read did not: the
 outcome in its fixed wording, the nominated combination with its own fit beside
 what the effects predicted, every effect with its interval and window by window,
 the grid of effects on every response, the noise in plain words, the mixed model,
-the design with what it aliases, the power the batch registered, the anchors, and
+the design with what it aliases, the power the stage registered, the anchors, and
 how many times the days have been read. Printing it again is not another look.
 
 Examples
 --------
->>> print(report(ledger, batch).markdown())  # doctest: +SKIP
->>> page = report(ledger, batch).html()  # doctest: +SKIP
+>>> print(report(ledger, stage).markdown())  # doctest: +SKIP
+>>> page = report(ledger, stage).html()  # doctest: +SKIP
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ from typing import Any
 
 import numpy as np
 
-from ml_lab import analytics, batches, mixed
-from ml_lab.batches import Batch, BatchRead, Carried, Fitted, Forward
+from ml_lab import analytics, mixed, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.mixed import Mixed
 from ml_lab.reads import Effect
+from ml_lab.stages import Carried, Fitted, Forward, Stage, StageRead
 
 SHADE_AT = 4.0
 """The size of ``t`` at which a grid cell is fully shaded."""
@@ -50,13 +50,13 @@ class _Section:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Report:
-    """Everything a batch's report prints.
+    """Everything a stage's report prints.
 
     Attributes
     ----------
     registered : dict[str, Any]
-        The batch as registered: its question, design, rule and power statement.
-    result : BatchRead
+        The stage as registered: its question, design, rule and power statement.
+    result : StageRead
         The recorded read.
     fitted : Fitted | None
         The nominated combination's own result, once it is scored.
@@ -65,13 +65,13 @@ class Report:
     model : Mixed | None
         The mixed model, when statsmodels is installed and it fitted.
     carried : tuple[Carried, ...]
-        The factors shared with an earlier batch, effect beside effect.
+        The factors shared with an earlier stage, effect beside effect.
     looks : list[dict[str, Any]]
-        The batch reads the backbone's days have had.
+        The stage reads the backbone's days have had.
     """
 
     registered: dict[str, Any]
-    result: BatchRead
+    result: StageRead
     fitted: Fitted | None
     forward: Forward | None
     model: Mixed | None
@@ -115,22 +115,22 @@ class Report:
 
 def report(
     ledger: Ledger,
-    batch: Batch,
+    stage: Stage,
     *,
-    earlier: Batch | None = None,
+    earlier: Stage | None = None,
     blocks: int = 1,
     model: bool = True,
 ) -> Report:
-    """Gather a read batch's report.
+    """Gather a read stage's report.
 
     Parameters
     ----------
     ledger : Ledger
         The study's ledger.
-    batch : Batch
-        A batch that was read.
-    earlier : Batch, optional
-        An earlier read batch to compare shared factors with, as after a move of
+    stage : Stage
+        A stage that was read.
+    earlier : Stage, optional
+        An earlier read stage to compare shared factors with, as after a move of
         the reference.
     blocks : int, optional
         The blocks each window is cut into for the mixed model.
@@ -145,27 +145,27 @@ def report(
     Raises
     ------
     Refused
-        When the batch is not registered or not read.
+        When the stage is not registered or not read.
     """
-    result = batches.recorded(ledger, batch)
+    result = stages.recorded(ledger, stage)
     if result is None:
         raise Refused(
-            f"batch {batch.name} was not read; a report prints a recorded read"
+            f"stage {stage.name} was not read; a report prints a recorded read"
         )
     described = None
     if model:
         try:
-            described = mixed.fit(ledger, batch, blocks=blocks)
+            described = mixed.fit(ledger, stage, blocks=blocks)
         except Refused:
             described = None
     return Report(
-        registered=batches.registration(ledger, batch),
+        registered=stages.registration(ledger, stage),
         result=result,
-        fitted=batches.fitted(ledger, batch),
-        forward=batches.forwarded(ledger, batch),
+        fitted=stages.fitted(ledger, stage),
+        forward=stages.forwarded(ledger, stage),
         model=described,
-        carried=batches.carried(ledger, earlier, batch) if earlier else (),
-        looks=batches.looks(ledger, batch.evaluation),
+        carried=stages.carried(ledger, earlier, stage) if earlier else (),
+        looks=stages.looks(ledger, stage.evaluation),
     )
 
 
@@ -390,7 +390,7 @@ def _noise(report: Report) -> _Section:
     windows = len(held.days)
     text = [
         f"Across windows, one factor's effect has a standard deviation of "
-        f"{_n(read.spread)}. This is the number a later batch's power statement "
+        f"{_n(read.spread)}. This is the number a later stage's power statement "
         "takes as its spread.",
         f"Between adjacent windows the effects correlate at {read.persistence:.2f}; "
         f"with no persistence that reads about {-1 / windows:.2f}. A clearly "
@@ -466,7 +466,7 @@ def _design(report: Report) -> _Section:
         )
         text.append(
             "Anchors are earlier runs fitted again; each reproduced its earlier "
-            "predictions byte for byte before this batch was read."
+            "predictions byte for byte before this stage was read."
         )
     return _Section("Design and power", text, tables)
 
@@ -478,7 +478,7 @@ def _looks(report: Report) -> _Section:
         f"These days have been read {held.looks} "
         f"{'time' if held.looks == 1 else 'times'}, this read included. With "
         f"nothing true, about {held.false_expected:.1f} of those reads would "
-        "nominate. The selection correction covers the choice inside a batch, not "
+        "nominate. The selection correction covers the choice inside a stage, not "
         "the choice of what to try next after seeing these days."
     ]
     because = {
@@ -492,7 +492,7 @@ def _looks(report: Report) -> _Section:
         )
     rows = [
         [
-            look["batch"],
+            look["stage"],
             datetime.datetime.fromtimestamp(look["at"]).strftime("%Y-%m-%d"),
             look["actor"],
             f"{look['bar']:.0%}",
@@ -503,7 +503,7 @@ def _looks(report: Report) -> _Section:
     return _Section(
         "Looks at these days",
         text,
-        [_Table(["batch", "read on", "by", "bar", "outcome"], rows)],
+        [_Table(["stage", "read on", "by", "bar", "outcome"], rows)],
     )
 
 
@@ -548,12 +548,12 @@ def _carried(report: Report) -> _Section:
         for row in report.carried
     ]
     text = [
-        f"Factors this batch shares with an earlier one, over the "
+        f"Factors this stage shares with an earlier one, over the "
         f"{report.carried[0].windows} windows both read. An effect that carried "
         "over a move of the reference shows a difference inside its noise."
     ]
     header = ["factor", "level", "per", "earlier", "now", "difference", "se", "t"]
-    return _Section("Carried over from the earlier batch", text, [_Table(header, rows)])
+    return _Section("Carried over from the earlier stage", text, [_Table(header, rows)])
 
 
 def _spaced(text: Sequence[str]) -> list[str]:

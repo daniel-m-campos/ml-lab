@@ -10,7 +10,7 @@ numeric. A cell of ``Design.levels`` is a level index: -1, 0 and +1 for a numeri
 factor, 0 for a categorical factor's reference level and 1, 2, 3 for its options. The
 reference is the row of zeros.
 
-A design is plain arrays. ``ml_lab.batches`` turns its rows into pipelines and
+A design is plain arrays. ``ml_lab.stages`` turns its rows into pipelines and
 ``ml_lab.reads`` reads the scores back.
 
 Examples
@@ -352,7 +352,7 @@ def add_factor(design: Design, column: Column) -> Design:
     The earlier runs are repeated with the new factor at its alternative, so the
     factor is a full extra column and no effect that was clear loses that. A numeric
     factor cannot be added this way: the earlier runs sit at its centre, not below
-    it, so it enters a new batch.
+    it, so it enters a new stage.
 
     Parameters
     ----------
@@ -408,7 +408,7 @@ def _refuse_columns(columns: tuple[Column, ...]):
     if wrong:
         raise Refused(
             f"factors {wrong}: a categorical factor has one to {MAX_OPTIONS} options "
-            "beside its reference level; enter more two at a time, in batches"
+            "beside its reference level; enter more two at a time, in stages"
         )
     if all(c.whole for c in columns):
         raise Refused("every factor is a whole-plot factor; none is left to vary")

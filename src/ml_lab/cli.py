@@ -18,7 +18,7 @@ from ``--root``, before or after the verb, or ``ML_LAB_ROOT`` (default ``.ml-lab
 only ``lab ingest`` creates one, and ``lab run`` refuses a root without a ledger. The
 actor comes from ``ML_LAB_ACTOR``; every verb refuses it unset.
 
-A module that exposes ``batch``, an ``ml_lab.batches.Batch``, is a registered design:
+A module that exposes ``stage``, an ``ml_lab.stages.Stage``, is a registered design:
 ``lab register`` records it before its runs are scored and prints its design and
 power statement, ``lab run`` fits its pipelines under its evaluation without the
 module listing them, and ``lab read`` reads it once, fits the nominated combination
@@ -49,10 +49,10 @@ import sys
 from collections.abc import Iterable
 from typing import Any, cast
 
-from ml_lab import analytics, batches, dataset, identity, reads, reports, runs
-from ml_lab.batches import Batch
+from ml_lab import analytics, dataset, identity, reads, reports, runs, stages
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.ledger import Event, Ledger, Refused, actor, note
+from ml_lab.stages import Stage
 
 DEFAULT_ROOT = ".ml-lab"
 
@@ -115,17 +115,17 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser(
         "register",
         parents=[rooted],
-        help="record a batch before its runs are scored; prints its design and power",
+        help="record a stage before its runs are scored; prints its design and power",
     )
-    p.add_argument("module", help="module name or .py path exposing batch")
+    p.add_argument("module", help="module name or .py path exposing stage")
     p.set_defaults(handler=_register)
 
     p = sub.add_parser(
         "read",
         parents=[rooted],
-        help="read a registered batch once, fit what it nominates, print the report",
+        help="read a registered stage once, fit what it nominates, print the report",
     )
-    p.add_argument("module", help="module name or .py path exposing batch")
+    p.add_argument("module", help="module name or .py path exposing stage")
     p.add_argument(
         "--report",
         action="append",
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--earlier",
-        help="module of an earlier read batch, to compare shared factors with",
+        help="module of an earlier read stage, to compare shared factors with",
     )
     p.add_argument(
         "--blocks",
@@ -181,18 +181,18 @@ def _note(args: argparse.Namespace, ledger: Ledger) -> int:
 
 
 def _register(args: argparse.Namespace, ledger: Ledger) -> int:
-    """Register the module's batch and print what it committed to."""
+    """Register the module's stage and print what it committed to."""
     module = _load(args.module)
-    batch = _batch(module, args.module)
+    stage = _stage(module, args.module)
     _code_root(module)
-    print(f"batch {batches.register(ledger, batch)} {batch.name}")
-    print(batch.layout.markdown())
+    print(f"stage {stages.register(ledger, stage)} {stage.name}")
+    print(stage.layout.markdown())
     print()
-    print(reads.power_markdown(batches.power_statement(ledger, batch)))
-    listed = batches.registration(ledger, batch)
+    print(reads.power_markdown(stages.power_statement(ledger, stage)))
+    listed = stages.registration(ledger, stage)
     fresh = sum(not run["carried"] for run in listed["runs"])
     print(
-        f"\n{len(batch.pipelines)} pipelines: {fresh} new runs of "
+        f"\n{len(stage.pipelines)} pipelines: {fresh} new runs of "
         f"{len(listed['runs'])}, {len(listed['anchors'])} anchors to fit again. "
         f"Next: lab run {args.module}, then lab read {args.module}"
     )
@@ -200,23 +200,23 @@ def _register(args: argparse.Namespace, ledger: Ledger) -> int:
 
 
 def _read(args: argparse.Namespace, ledger: Ledger) -> int:
-    """Read the module's batch once and print its report."""
+    """Read the module's stage once and print its report."""
     module = _load(args.module)
-    batch = _batch(module, args.module)
+    stage = _stage(module, args.module)
     root = _code_root(module)
-    result = batches.recorded(ledger, batch)
+    result = stages.recorded(ledger, stage)
     if result is None:
-        result = batches.read(ledger, batch)
-        print(f"read {batch.name}: {result.read.outcome}")
+        result = stages.read(ledger, stage)
+        print(f"read {stage.name}: {result.read.outcome}")
     else:
-        print(f"{batch.name} was read already; printing the recorded read")
+        print(f"{stage.name} was read already; printing the recorded read")
     if any(result.read.chosen.values()):
-        _fit_nominated(ledger, batch, result, root)
-    later = batches.forward(ledger, batch)
+        _fit_nominated(ledger, stage, result, root)
+    later = stages.forward(ledger, stage)
     if later is not None:
         print(f"forward read on {len(later.labels)} later windows")
-    earlier = _batch(_load(args.earlier), args.earlier) if args.earlier else None
-    found = reports.report(ledger, batch, earlier=earlier, blocks=args.blocks)
+    earlier = _stage(_load(args.earlier), args.earlier) if args.earlier else None
+    found = reports.report(ledger, stage, earlier=earlier, blocks=args.blocks)
     print()
     print(found.markdown())
     for path in args.report:
@@ -513,39 +513,39 @@ def _experiments(
 
 
 def _declared(module: Any, attr: str) -> Any:
-    """A module's ``pipelines`` or ``evaluations``: its own, or its batch's when it
-    exposes a batch and not the attribute; None when it has neither.
+    """A module's ``pipelines`` or ``evaluations``: its own, or its stage's when it
+    exposes a stage and not the attribute; None when it has neither.
     """
     if hasattr(module, attr):
         return getattr(module, attr)
-    batch = getattr(module, "batch", None)
-    if not isinstance(batch, Batch):
+    stage = getattr(module, "stage", None)
+    if not isinstance(stage, Stage):
         return None
-    return batch.pipelines if attr == "pipelines" else [batch.evaluation]
+    return stage.pipelines if attr == "pipelines" else [stage.evaluation]
 
 
-def _batch(module: Any, spec: str) -> Batch:
-    batch = getattr(module, "batch", None)
-    if not isinstance(batch, Batch):
-        raise Refused(f"{spec} declares no batch, an ml_lab.batches.Batch")
-    return batch
+def _stage(module: Any, spec: str) -> Stage:
+    stage = getattr(module, "stage", None)
+    if not isinstance(stage, Stage):
+        raise Refused(f"{spec} declares no stage, an ml_lab.stages.Stage")
+    return stage
 
 
 def _fit_nominated(
-    ledger: Ledger, batch: Batch, result: batches.BatchRead, root: pathlib.Path
+    ledger: Ledger, stage: Stage, result: stages.StageRead, root: pathlib.Path
 ):
     """Score the reference and the nominated combination under the evaluation the
-    batch was read on and, when rows were appended since, under the one on the
+    stage was read on and, when rows were appended since, under the one on the
     longer dataset, which fits only the new windows.
     """
     wanted = [
-        *batch.replicates[batch.layout.reference].values(),
-        *batch.nominated(result.read.chosen).values(),
+        *stage.replicates[stage.layout.reference].values(),
+        *stage.nominated(result.read.chosen).values(),
     ]
     read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
-    newest = dataset.resolve(ledger, batch.evaluation.dataset_id)
+    newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
     for held in dict.fromkeys((read_on, newest)):
-        evaluation = dataclasses.replace(batch.evaluation, dataset_id=held)
+        evaluation = dataclasses.replace(stage.evaluation, dataset_id=held)
         report = runs.run(
             ledger,
             wanted,

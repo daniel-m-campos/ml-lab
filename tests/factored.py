@@ -14,11 +14,11 @@ import dataclasses
 import numpy as np
 
 from ml_lab import formats
-from ml_lab.batches import Batch, Factor
 from ml_lab.dataset import Dataset, FitView, Segments, record
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.ledger import Ledger
 from ml_lab.splits import CalendarWalkForward
+from ml_lab.stages import Factor, Stage
 from tests import drifting
 
 SCALE = [1.0]
@@ -94,8 +94,8 @@ def ingest(ledger: Ledger, rows: Dataset | None = None) -> str:
     return record(ledger, rows, source="factored", targets=("y",))
 
 
-def batch(**fields) -> Batch:
-    base = Batch(
+def stage(**fields) -> Stage:
+    base = Stage(
         name="screen",
         question="does less jitter, a skipped feature or another salt help?",
         evaluation=evaluation,

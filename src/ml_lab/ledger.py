@@ -53,7 +53,7 @@ class Event:
     FAILED: Final = "pipeline_failed"
     NOTE: Final = "note_recorded"
     FACTOR: Final = "factor_registered"
-    BATCH: Final = "batch_registered"
+    STAGE: Final = "stage_registered"
     READ: Final = "read_recorded"
 
 
@@ -333,7 +333,7 @@ CREATE VIEW event_factor AS SELECT seq, id, at, actor, stream AS backbone,
   key AS name, json_extract(payload,'$.status') AS status,
   json_extract(payload,'$.numeric') AS numeric,
   json_extract(payload,'$.whole') AS whole,
-  json_extract(payload,'$.batch') AS batch,
+  json_extract(payload,'$.stage') AS stage,
   json_extract(payload,'$.tried') AS tried,
   json_extract(payload,'$.fields') AS fields,
   json_extract(payload,'$.reference') AS reference,
@@ -346,7 +346,7 @@ CREATE VIEW factor_current AS SELECT f.* FROM event_factor f
 WHERE f.seq = (SELECT MAX(g.seq) FROM event_factor g
   WHERE g.backbone = f.backbone AND g.name = f.name);
 
-CREATE VIEW event_batch AS SELECT seq, id, at, actor, stream AS backbone,
+CREATE VIEW event_stage AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.evaluation') AS evaluation,
   key AS name, json_extract(payload,'$.question') AS question,
   json_extract(payload,'$.reference') AS reference,
@@ -359,9 +359,9 @@ CREATE VIEW event_batch AS SELECT seq, id, at, actor, stream AS backbone,
   json_array_length(payload,'$.runs') AS runs,
   json_extract(payload,'$.anchors') AS anchors,
   json_extract(payload,'$.power') AS power
-FROM event WHERE type='batch_registered';
+FROM event WHERE type='stage_registered';
 
-CREATE VIEW batch_run AS SELECT b.id AS batch, b.key AS batch_name,
+CREATE VIEW stage_run AS SELECT b.id AS stage, b.key AS stage_name,
   b.stream AS backbone, json_extract(b.payload,'$.evaluation') AS evaluation,
   json_extract(r.value,'$.row') AS row,
   json_extract(r.value,'$.name') AS run, s.key AS seed, s.value AS pipeline,
@@ -369,19 +369,19 @@ CREATE VIEW batch_run AS SELECT b.id AS batch, b.key AS batch_name,
   json_extract(r.value,'$.levels') AS levels,
   json_extract(r.value,'$.said') AS said
 FROM event b, json_each(b.payload,'$.runs') r, json_each(r.value,'$.seeds') s
-WHERE b.type='batch_registered';
+WHERE b.type='stage_registered';
 
-CREATE VIEW run_table AS SELECT r.backbone, r.evaluation, r.batch, r.batch_name,
+CREATE VIEW run_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
   r.row, r.run,
   r.seed, r.pipeline, r.carried, r.levels, r.said, f.fold, f.label AS window,
   f.metric, f.value
-FROM batch_run r
+FROM stage_run r
 JOIN score_latest l ON l.evaluation = r.evaluation AND l.pipeline = r.pipeline
 JOIN score_fold f ON f.score = l.score;
 
 CREATE VIEW event_read AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.evaluation') AS evaluation,
-  key AS batch_name, json_extract(payload,'$.batch') AS batch,
+  key AS stage_name, json_extract(payload,'$.stage') AS stage,
   json_extract(payload,'$.kind') AS kind,
   json_extract(payload,'$.outcome') AS outcome,
   json_extract(payload,'$.bar') AS bar,

@@ -1,4 +1,4 @@
-"""Batches on a world whose factors have planted effects (``tests/factored.py``)."""
+"""Stages on a world whose factors have planted effects (``tests/factored.py``)."""
 
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ import pathlib
 
 import pytest
 
-from ml_lab import batches, runs
-from ml_lab.batches import Anchored, Factor, Response, Status
+from ml_lab import runs, stages
 from ml_lab.designs import add_factor
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.reads import NOMINATED, Rule
+from ml_lab.stages import Anchored, Factor, Response, Status
 from tests import factored
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -28,9 +28,9 @@ def _ledger(tmp_path_factory, name: str) -> Ledger:
     return ledger
 
 
-def _run(ledger: Ledger, batch: batches.Batch, extra=()):
+def _run(ledger: Ledger, stage: stages.Stage, extra=()):
     report = runs.run(
-        ledger, [*batch.pipelines, *extra], batch.evaluation, code_root=REPO
+        ledger, [*stage.pipelines, *extra], stage.evaluation, code_root=REPO
     )
     assert not report.failed
     return report
@@ -38,32 +38,32 @@ def _run(ledger: Ledger, batch: batches.Batch, extra=()):
 
 @pytest.fixture(scope="module")
 def fresh(tmp_path_factory) -> Ledger:
-    """A ledger with the dataset and no batch."""
+    """A ledger with the dataset and no stage."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("ML_LAB_ACTOR", "tester")
         return _ledger(tmp_path_factory, "fresh")
 
 
 @pytest.fixture(scope="module")
-def screen(tmp_path_factory) -> tuple[Ledger, batches.Batch, batches.BatchRead]:
-    """The three-factor batch registered, run and read once."""
+def screen(tmp_path_factory) -> tuple[Ledger, stages.Stage, stages.StageRead]:
+    """The three-factor stage registered, run and read once."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("ML_LAB_ACTOR", "tester")
         ledger = _ledger(tmp_path_factory, "screen")
-        batch = factored.batch()
-        batches.register(ledger, batch)
-        _run(ledger, batch)
-        return ledger, batch, batches.read(ledger, batch)
+        stage = factored.stage()
+        stages.register(ledger, stage)
+        _run(ledger, stage)
+        return ledger, stage, stages.read(ledger, stage)
 
 
 # Registering ========================================================================
 
 
 def test_register_records_the_design_the_rule_and_the_power_statement(screen):
-    ledger, batch, _ = screen
+    ledger, stage, _ = screen
 
-    (held,) = ledger.sql("SELECT * FROM event_batch")
-    table = batches.power_statement(ledger, batch)
+    (held,) = ledger.sql("SELECT * FROM event_stage")
+    table = stages.power_statement(ledger, stage)
 
     assert (held["name"], held["runs"], held["deciding"]) == ("screen", 9, "ic")
     assert held["resolution"] == 5
@@ -88,27 +88,27 @@ def test_register_records_each_factor_with_its_absolute_levels(screen):
     )
 
 
-def test_register_again_writes_nothing_and_a_changed_batch_needs_a_new_name(screen):
-    ledger, batch, _ = screen
+def test_register_again_writes_nothing_and_a_changed_stage_needs_a_new_name(screen):
+    ledger, stage, _ = screen
     before = len(ledger.events())
 
-    again = batches.register(ledger, batch)
+    again = stages.register(ledger, stage)
 
     assert len(ledger.events()) == before
-    assert again == ledger.sql("SELECT id FROM event_batch")[0]["id"]
-    changed = dataclasses.replace(batch, rule=Rule(bar=0.9))
+    assert again == ledger.sql("SELECT id FROM event_stage")[0]["id"]
+    changed = dataclasses.replace(stage, rule=Rule(bar=0.9))
     with pytest.raises(Refused, match="does not change"):
-        batches.register(ledger, changed)
+        stages.register(ledger, changed)
 
 
-def test_a_run_scored_before_its_batch_is_registered_is_refused(tmp_path_factory):
+def test_a_run_scored_before_its_stage_is_registered_is_refused(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "early")
-    batch = factored.batch(seeds=(), seeded=None)
-    early = batch.combinations[1]
-    runs.run(ledger, [early], batch.evaluation, code_root=REPO)
+    stage = factored.stage(seeds=(), seeded=None)
+    early = stage.combinations[1]
+    runs.run(ledger, [early], stage.evaluation, code_root=REPO)
 
     with pytest.raises(Refused, match="already have scores"):
-        batches.register(ledger, batch)
+        stages.register(ledger, stage)
 
 
 @pytest.mark.parametrize(
@@ -141,32 +141,32 @@ def test_a_run_scored_before_its_batch_is_registered_is_refused(tmp_path_factory
         ({"rule": Rule(together=6)}, "too few to reach a bar"),
     ],
 )
-def test_register_refuses_a_batch_it_cannot_stand_behind(fresh, fields, message):
+def test_register_refuses_a_stage_it_cannot_stand_behind(fresh, fields, message):
     with pytest.raises(Refused, match=message):
-        batches.register(fresh, factored.batch(**fields))
+        stages.register(fresh, factored.stage(**fields))
 
 
 def test_register_refuses_a_design_over_other_factors(fresh):
-    batch = factored.batch()
-    other = factored.batch(factors=(factored.jitter, factored.skip)).layout
+    stage = factored.stage()
+    other = factored.stage(factors=(factored.jitter, factored.skip)).layout
 
     with pytest.raises(Refused, match="the design is over"):
-        batches.register(fresh, dataclasses.replace(batch, design=other))
+        stages.register(fresh, dataclasses.replace(stage, design=other))
 
 
 # Reading ============================================================================
 
 
-def test_a_batch_is_not_read_before_it_is_registered_or_run(fresh):
-    batch = factored.batch(name="unrun")
+def test_a_stage_is_not_read_before_it_is_registered_or_run(fresh):
+    stage = factored.stage(name="unrun")
 
     with pytest.raises(Refused, match="is not registered"):
-        batches.read(fresh, batch)
-    batches.register(fresh, batch)
+        stages.read(fresh, stage)
+    stages.register(fresh, stage)
     with pytest.raises(Refused, match="have no score"):
-        batches.read(fresh, batch)
-    assert batches.recorded(fresh, batch) is None
-    assert batches.fitted(fresh, batch) is None
+        stages.read(fresh, stage)
+    assert stages.recorded(fresh, stage) is None
+    assert stages.fitted(fresh, stage) is None
 
 
 def test_read_finds_the_planted_effects_and_nominates_on_all_days(screen):
@@ -191,12 +191,12 @@ def test_read_describes_every_response_and_the_noise(screen):
     assert result.copies == () and result.anchors == ()
 
 
-def test_a_batch_is_read_once_and_the_read_is_kept(screen):
-    ledger, batch, result = screen
+def test_a_stage_is_read_once_and_the_read_is_kept(screen):
+    ledger, stage, result = screen
 
     with pytest.raises(Refused, match="was read already: nominated on all days"):
-        batches.read(ledger, batch)
-    kept = batches.recorded(ledger, batch)
+        stages.read(ledger, stage)
+    kept = stages.recorded(ledger, stage)
 
     assert kept is not None and kept.at is not None
     assert kept.read.chosen == result.read.chosen
@@ -204,9 +204,9 @@ def test_a_batch_is_read_once_and_the_read_is_kept(screen):
     assert kept.read.effects[0].by_window.tolist() == (
         result.read.effects[0].by_window.tolist()
     )
-    assert batches.looks(ledger, batch.evaluation) == [
+    assert stages.looks(ledger, stage.evaluation) == [
         {
-            "batch": "screen",
+            "stage": "screen",
             "at": kept.at,
             "actor": "tester",
             "bar": 0.8,
@@ -217,9 +217,9 @@ def test_a_batch_is_read_once_and_the_read_is_kept(screen):
 
 
 def test_the_combination_as_fitted_is_read_beside_its_prediction(screen):
-    ledger, batch, result = screen
+    ledger, stage, result = screen
 
-    own = batches.fitted(ledger, batch)
+    own = stages.fitted(ledger, stage)
 
     assert result.read.row is not None
     assert own is not None and own.predicted == result.read.predicted
@@ -230,7 +230,7 @@ def test_the_combination_as_fitted_is_read_beside_its_prediction(screen):
 def test_views_list_every_run_with_its_levels_and_scores(screen):
     ledger, _, _ = screen
 
-    runs_listed = ledger.sql("SELECT * FROM batch_run ORDER BY row, seed")
+    runs_listed = ledger.sql("SELECT * FROM stage_run ORDER BY row, seed")
     scores = ledger.sql("SELECT COUNT(*) AS n FROM run_table WHERE metric = 'ic'")
     (read,) = ledger.sql("SELECT * FROM event_read")
 
@@ -240,18 +240,18 @@ def test_views_list_every_run_with_its_levels_and_scores(screen):
         '{"jitter":"0.2","skip":"reference","salt":"reference"}'
     )
     assert scores == [{"n": 180}]
-    assert (read["batch_name"], read["outcome"], read["looks"]) == (
+    assert (read["stage_name"], read["outcome"], read["looks"]) == (
         "screen",
         NOMINATED,
         1,
     )
 
 
-def test_a_changed_batch_is_not_read_under_the_registered_name(screen):
-    ledger, batch, _ = screen
+def test_a_changed_stage_is_not_read_under_the_registered_name(screen):
+    ledger, stage, _ = screen
 
     with pytest.raises(Refused, match="declares other runs"):
-        batches.recorded(ledger, dataclasses.replace(batch, seeds=(1, 2, 3)))
+        stages.recorded(ledger, dataclasses.replace(stage, seeds=(1, 2, 3)))
 
 
 @pytest.mark.parametrize(
@@ -264,28 +264,28 @@ def test_a_changed_batch_is_not_read_under_the_registered_name(screen):
         ({"rule": Rule(bar=0.9)}, "rule"),
     ],
 )
-def test_every_part_a_read_takes_from_a_batch_is_held_to_its_registration(
+def test_every_part_a_read_takes_from_a_stage_is_held_to_its_registration(
     screen, fields, part
 ):
-    ledger, batch, _ = screen
+    ledger, stage, _ = screen
 
     with pytest.raises(Refused, match=f"declares other {part} than it registered"):
-        batches.recorded(ledger, dataclasses.replace(batch, **fields))
+        stages.recorded(ledger, dataclasses.replace(stage, **fields))
 
 
-# A second batch on the same days ====================================================
+# A second stage on the same days ====================================================
 
 
-def test_a_later_batch_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_factory):
+def test_a_later_stage_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "grown")
-    first = factored.batch(
+    first = factored.stage(
         name="first", factors=(factored.skip, factored.salt), responses=()
     )
-    batches.register(ledger, first)
+    stages.register(ledger, first)
     _run(ledger, first)
-    batches.read(ledger, first)
+    stages.read(ledger, first)
     still = Factor("still", options=(factored.reference.with_params(jitter=0.0),))
-    second = factored.batch(
+    second = factored.stage(
         name="second",
         factors=(factored.skip, factored.salt, still),
         design=add_factor(first.layout, still.column),
@@ -293,50 +293,50 @@ def test_a_later_batch_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_fac
     )
 
     with pytest.raises(Refused, match="names no anchors"):
-        batches.register(ledger, second)
+        stages.register(ledger, second)
     anchored = dataclasses.replace(second, anchors=tuple(first.pipelines[:2]))
-    batches.register(ledger, anchored)
+    stages.register(ledger, anchored)
     carried = ledger.sql(
-        "SELECT DISTINCT row, carried FROM batch_run WHERE batch_name = 'second'"
+        "SELECT DISTINCT row, carried FROM stage_run WHERE stage_name = 'second'"
     )
     assert [r["carried"] for r in sorted(carried, key=lambda r: r["row"])] == (
         [1] * 4 + [0] * 4
     )
 
-    assert {a.state for a in batches.anchors(ledger, anchored)} == {Anchored.PENDING}
+    assert {a.state for a in stages.anchors(ledger, anchored)} == {Anchored.PENDING}
     with pytest.raises(Refused, match="anchors do not reproduce"):
-        batches.read(ledger, anchored)
+        stages.read(ledger, anchored)
 
     factored.SCALE[0] = 1.5
     try:
         _run(ledger, anchored)
     finally:
         factored.SCALE[0] = 1.0
-    moved = batches.anchors(ledger, anchored)
+    moved = stages.anchors(ledger, anchored)
     assert {a.state for a in moved} == {Anchored.DIFFERS}
     assert "2020-10-27" in moved[0].detail
     with pytest.raises(Refused, match="differs"):
-        batches.read(ledger, anchored)
+        stages.read(ledger, anchored)
 
 
-def test_anchors_that_reproduce_let_the_batch_be_read(tmp_path_factory):
+def test_anchors_that_reproduce_let_the_stage_be_read(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "anchored")
-    first = factored.batch(name="first", factors=(factored.skip, factored.salt))
-    batches.register(ledger, first)
+    first = factored.stage(name="first", factors=(factored.skip, factored.salt))
+    stages.register(ledger, first)
     _run(ledger, first)
-    batches.read(ledger, first)
+    stages.read(ledger, first)
     still = Factor("still", options=(factored.reference.with_params(jitter=0.0),))
-    second = factored.batch(
+    second = factored.stage(
         name="second",
         factors=(factored.skip, factored.salt, still),
         design=add_factor(first.layout, still.column),
         responses=(Response("ic"), Response("money", "payoff per date", fixed=True)),
         anchors=tuple(first.pipelines[:2]),
     )
-    batches.register(ledger, second)
+    stages.register(ledger, second)
 
     report = _run(ledger, second)
-    result = batches.read(ledger, second)
+    result = stages.read(ledger, second)
 
     assert report.fits_computed == 10 * (8 + 2)
     assert {a.state for a in result.anchors} == {Anchored.REPRODUCED}
@@ -344,7 +344,7 @@ def test_anchors_that_reproduce_let_the_batch_be_read(tmp_path_factory):
     assert result.fixed == ("money",) and result.grid.cells == 3
     assert set(result.grid.effects) == {"ic", "money"}
     assert len(result.copies) == 4 and all("still=0.0" in c for c in result.copies)
-    assert [look["batch"] for look in batches.looks(ledger, second.evaluation)] == [
+    assert [look["stage"] for look in stages.looks(ledger, second.evaluation)] == [
         "first",
         "second",
     ]
@@ -358,23 +358,23 @@ def test_a_combination_the_design_did_not_run_is_fitted_after_the_read(
     """
     ledger = _ledger(tmp_path_factory, "half")
     calm = Factor("calm", options=(factored.reference.with_params(jitter=0.2),))
-    batch = factored.batch(
+    stage = factored.stage(
         name="half",
         factors=(calm, factored.skip, factored.salt),
         runs=4,
         rule=Rule(threshold=2.0),
     )
-    batches.register(ledger, batch)
-    _run(ledger, batch)
+    stages.register(ledger, stage)
+    _run(ledger, stage)
 
-    result = batches.read(ledger, batch)
+    result = stages.read(ledger, stage)
 
-    assert batch.layout.aliases().mains["salt"] == ("calm:skip",)
+    assert stage.layout.aliases().mains["salt"] == ("calm:skip",)
     assert result.read.chosen == {"calm": 0, "skip": 0, "salt": 1}
-    assert result.read.row is None and batches.fitted(ledger, batch) is None
-    chosen = list(batch.nominated(result.read.chosen).values())
-    _run(ledger, batch, chosen)
-    own = batches.fitted(ledger, batch)
+    assert result.read.row is None and stages.fitted(ledger, stage) is None
+    chosen = list(stage.nominated(result.read.chosen).values())
+    _run(ledger, stage, chosen)
+    own = stages.fitted(ledger, stage)
     assert own is not None and own.predicted > 0.01
     assert abs(own.gain.mean) < own.predicted / 2
 
@@ -385,21 +385,21 @@ def test_a_combination_the_design_did_not_run_is_fitted_after_the_read(
 def test_a_nomination_is_tested_on_the_windows_that_come_after(tmp_path_factory):
     ledger = Ledger(tmp_path_factory.mktemp("forward") / "ml-lab")
     factored.ingest(ledger, factored.head(720))
-    batch = factored.batch()
-    batches.register(ledger, batch)
-    _run(ledger, batch)
-    result = batches.read(ledger, batch)
-    own = batches.fitted(ledger, batch)
+    stage = factored.stage()
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+    result = stages.read(ledger, stage)
+    own = stages.fitted(ledger, stage)
     assert len(result.labels) == 7 and own is not None
-    assert batches.forward(ledger, batch) is None
+    assert stages.forward(ledger, stage) is None
 
     factored.ingest(ledger, factored.head(900))
-    assert batches.forward(ledger, batch) is None
-    reference = list(batch.replicates[batch.layout.reference].values())
-    chosen = list(batch.nominated(result.read.chosen).values())
-    report = runs.run(ledger, [*reference, *chosen], batch.evaluation, code_root=REPO)
-    found = batches.forward(ledger, batch)
-    again = batches.forward(ledger, batch)
+    assert stages.forward(ledger, stage) is None
+    reference = list(stage.replicates[stage.layout.reference].values())
+    chosen = list(stage.nominated(result.read.chosen).values())
+    report = runs.run(ledger, [*reference, *chosen], stage.evaluation, code_root=REPO)
+    found = stages.forward(ledger, stage)
+    again = stages.forward(ledger, stage)
 
     assert (report.fits_computed, report.fits_reused) == (3 * 4, 7 * 4)
     assert found is not None and again is not None
@@ -408,22 +408,22 @@ def test_a_nomination_is_tested_on_the_windows_that_come_after(tmp_path_factory)
     assert found.before == pytest.approx(own.gain.mean)
     assert found.gain.mean > 0 and len(found.gain.by_window) == 3
     kinds = ledger.sql("SELECT kind FROM event_read ORDER BY seq")
-    assert [row["kind"] for row in kinds] == ["batch", "forward"]
-    kept = batches.recorded(ledger, batch)
+    assert [row["kind"] for row in kinds] == ["stage", "forward"]
+    kept = stages.recorded(ledger, stage)
     assert kept is not None and kept.labels == result.labels
-    assert len(batches.looks(ledger, batch.evaluation)) == 1
+    assert len(stages.looks(ledger, stage.evaluation)) == 1
     with pytest.raises(Refused, match="names no anchors"):
-        batches.register(ledger, factored.batch(name="later", runs=4))
+        stages.register(ledger, factored.stage(name="later", runs=4))
 
 
 def test_an_effect_is_compared_across_a_move_of_the_reference(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "moved")
-    first = factored.batch(name="first", factors=(factored.jitter, factored.salt))
-    batches.register(ledger, first)
+    first = factored.stage(name="first", factors=(factored.jitter, factored.salt))
+    stages.register(ledger, first)
     _run(ledger, first)
-    batches.read(ledger, first)
+    stages.read(ledger, first)
     calm = factored.reference.with_params(jitter=0.2).named("calm")
-    moved = factored.batch(
+    moved = factored.stage(
         name="moved",
         reference=calm,
         factors=(
@@ -436,13 +436,13 @@ def test_an_effect_is_compared_across_a_move_of_the_reference(tmp_path_factory):
         ),
         anchors=tuple(first.pipelines[:2]),
     )
-    batches.register(ledger, moved)
+    stages.register(ledger, moved)
     with pytest.raises(Refused, match="was not"):
-        batches.carried(ledger, first, moved)
+        stages.carried(ledger, first, moved)
     _run(ledger, moved)
-    batches.read(ledger, moved)
+    stages.read(ledger, moved)
 
-    rows = {row.factor: row for row in batches.carried(ledger, first, moved)}
+    rows = {row.factor: row for row in stages.carried(ledger, first, moved)}
 
     assert set(rows) == {"jitter", "salt"}
     slope = rows["jitter"]
@@ -457,18 +457,18 @@ def test_an_effect_is_compared_across_a_move_of_the_reference(tmp_path_factory):
 
 def test_options_tried_are_counted_and_a_factor_is_settled(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "registry")
-    first = factored.batch(name="first", factors=(factored.skip, factored.salt))
-    batches.register(ledger, first)
+    first = factored.stage(name="first", factors=(factored.skip, factored.salt))
+    stages.register(ledger, first)
     _run(ledger, first)
-    batches.read(ledger, first)
-    wide = factored.batch(
+    stages.read(ledger, first)
+    wide = factored.stage(
         name="wide",
         factors=(factored.skip, factored.other_salts),
         anchors=(first.pipelines[0],),
     )
 
-    batches.register(ledger, wide)
-    batches.settle(ledger, wide.evaluation, "skip", Status.REFERENCE, "much worse")
+    stages.register(ledger, wide)
+    stages.settle(ledger, wide.evaluation, "skip", Status.REFERENCE, "much worse")
 
     current = {
         r["name"]: (r["status"], r["tried"], r["text"])
@@ -477,15 +477,15 @@ def test_options_tried_are_counted_and_a_factor_is_settled(tmp_path_factory):
     assert current["salt"][:2] == (Status.OPEN, 3)
     assert current["skip"] == (Status.REFERENCE, 1, "much worse")
     with pytest.raises(Refused, match="settle takes a factor registered"):
-        batches.settle(ledger, wide.evaluation, "depth", Status.OPEN, "new")
+        stages.settle(ledger, wide.evaluation, "depth", Status.OPEN, "new")
     with pytest.raises(Refused, match="settle takes a factor registered"):
-        batches.settle(ledger, wide.evaluation, "skip", "done", "why")
+        stages.settle(ledger, wide.evaluation, "skip", "done", "why")
 
 
 def test_seed_spread_is_a_floor_from_seed_noise_alone():
-    batch = factored.batch()
+    stage = factored.stage()
 
-    assert batches.seed_spread(0.04, batch) == pytest.approx(0.04 * (2 / 8) ** 0.5)
+    assert stages.seed_spread(0.04, stage) == pytest.approx(0.04 * (2 / 8) ** 0.5)
     twin = dataclasses.replace(factored.jitter, name="twin")
-    plain = factored.batch(factors=(factored.jitter, twin), seeds=(1,))
-    assert batches.seed_spread(0.04, plain) == pytest.approx(0.04 / 2)
+    plain = factored.stage(factors=(factored.jitter, twin), seeds=(1,))
+    assert stages.seed_spread(0.04, plain) == pytest.approx(0.04 / 2)

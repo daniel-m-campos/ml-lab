@@ -245,7 +245,7 @@ class Walk:
 def walk_forward(ledger: Ledger, sizing: Sizing) -> Walk:
     """The walk-forward split the pre-step's reads support, over all the dates.
 
-    A study read by ``ml_lab.batches`` scores every run on every window and holds
+    A study read by ``ml_lab.stages`` scores every run on every window and holds
     no dates back, so its dataset is recorded without a test or val range. The
     pre-step's dataset has a provisional test range, which the count of windows
     includes.

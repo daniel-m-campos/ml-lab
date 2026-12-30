@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from ml_lab import batches, mixed, runs
+from ml_lab import mixed, runs, stages
 from ml_lab.ledger import Ledger, Refused
 from tests import factored
 
@@ -113,21 +113,21 @@ def test_describe_refuses_what_it_cannot_fit(frame, kwargs, message):
         mixed.describe(frame, ["a", "b", "c"], **kwargs)
 
 
-def test_a_read_batch_is_described_by_window_and_block(tmp_path):
+def test_a_read_stage_is_described_by_window_and_block(tmp_path):
     ledger = Ledger(tmp_path / "ml-lab")
     factored.ingest(ledger)
-    batch = factored.batch()
-    batches.register(ledger, batch)
+    stage = factored.stage()
+    stages.register(ledger, stage)
     with pytest.raises(Refused, match="was not read"):
-        mixed.table(ledger, batch)
+        mixed.table(ledger, stage)
     assert not runs.run(
-        ledger, batch.pipelines, batch.evaluation, code_root=REPO
+        ledger, stage.pipelines, stage.evaluation, code_root=REPO
     ).failed
-    result = batches.read(ledger, batch)
+    result = stages.read(ledger, stage)
 
-    whole = mixed.table(ledger, batch)
-    halves = mixed.table(ledger, batch, blocks=2)
-    described = mixed.fit(ledger, batch, blocks=2)
+    whole = mixed.table(ledger, stage)
+    halves = mixed.table(ledger, stage, blocks=2)
+    described = mixed.fit(ledger, stage, blocks=2)
 
     assert whole.shape == (18 * 10, 9) and halves.shape == (18 * 10 * 2, 9)
     assert set(whole["jitter"].unique()) == {-1.0, 0.0, 1.0}

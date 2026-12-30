@@ -1,4 +1,4 @@
-"""The standard report of a batch read on the planted world."""
+"""The standard report of a stage read on the planted world."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pathlib
 
 import pytest
 
-from ml_lab import batches, reports, runs
+from ml_lab import reports, runs, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.reads import Rule
 from tests import factored
@@ -20,26 +20,26 @@ def actor(monkeypatch):
 
 
 @pytest.fixture(scope="module")
-def story(tmp_path_factory) -> tuple[Ledger, batches.Batch]:
-    """A batch read on 720 dates, then scored on the three windows that follow."""
+def story(tmp_path_factory) -> tuple[Ledger, stages.Stage]:
+    """A stage read on 720 dates, then scored on the three windows that follow."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("ML_LAB_ACTOR", "tester")
         ledger = Ledger(tmp_path_factory.mktemp("report") / "ml-lab")
         factored.ingest(ledger, factored.head(720))
-        batch = factored.batch()
-        batches.register(ledger, batch)
+        stage = factored.stage()
+        stages.register(ledger, stage)
         assert not runs.run(
-            ledger, batch.pipelines, batch.evaluation, code_root=REPO
+            ledger, stage.pipelines, stage.evaluation, code_root=REPO
         ).failed
-        result = batches.read(ledger, batch)
+        result = stages.read(ledger, stage)
         factored.ingest(ledger, factored.head(900))
         later = [
-            *batch.replicates[batch.layout.reference].values(),
-            *batch.nominated(result.read.chosen).values(),
+            *stage.replicates[stage.layout.reference].values(),
+            *stage.nominated(result.read.chosen).values(),
         ]
-        assert not runs.run(ledger, later, batch.evaluation, code_root=REPO).failed
-        assert batches.forward(ledger, batch) is not None
-        return ledger, batch
+        assert not runs.run(ledger, later, stage.evaluation, code_root=REPO).failed
+        assert stages.forward(ledger, stage) is not None
+        return ledger, stage
 
 
 def test_report_words_the_outcome_and_names_the_only_test(story):
@@ -99,48 +99,48 @@ def test_html_shades_the_grid_and_draws_the_running_gain(story):
 
 
 def test_report_is_not_another_look(story):
-    ledger, batch = story
+    ledger, stage = story
     before = len(ledger.events())
 
-    reports.report(ledger, batch, model=False)
-    reports.report(ledger, batch, model=False)
+    reports.report(ledger, stage, model=False)
+    reports.report(ledger, stage, model=False)
 
     assert len(ledger.events()) == before
-    assert len(batches.looks(ledger, batch.evaluation)) == 1
+    assert len(stages.looks(ledger, stage.evaluation)) == 1
 
 
 def test_report_does_not_read_windows_nobody_asked_it_to(tmp_path_factory):
     ledger = Ledger(tmp_path_factory.mktemp("unread") / "ml-lab")
     factored.ingest(ledger, factored.head(720))
-    batch = factored.batch()
-    batches.register(ledger, batch)
+    stage = factored.stage()
+    stages.register(ledger, stage)
     assert not runs.run(
-        ledger, batch.pipelines, batch.evaluation, code_root=REPO
+        ledger, stage.pipelines, stage.evaluation, code_root=REPO
     ).failed
-    result = batches.read(ledger, batch)
+    result = stages.read(ledger, stage)
     factored.ingest(ledger, factored.head(900))
     later = [
-        *batch.replicates[batch.layout.reference].values(),
-        *batch.nominated(result.read.chosen).values(),
+        *stage.replicates[stage.layout.reference].values(),
+        *stage.nominated(result.read.chosen).values(),
     ]
-    assert not runs.run(ledger, later, batch.evaluation, code_root=REPO).failed
+    assert not runs.run(ledger, later, stage.evaluation, code_root=REPO).failed
     before = len(ledger.events())
 
-    text = reports.report(ledger, batch, model=False).markdown()
+    text = reports.report(ledger, stage, model=False).markdown()
 
     assert len(ledger.events()) == before
-    assert batches.forwarded(ledger, batch) is None
+    assert stages.forwarded(ledger, stage) is None
     assert "## Windows after the read" not in text
-    assert batches.forward(ledger, batch) is not None
+    assert stages.forward(ledger, stage) is not None
     assert (
         "## Windows after the read"
-        in reports.report(ledger, batch, model=False).markdown()
+        in reports.report(ledger, stage, model=False).markdown()
     )
 
 
-def test_a_batch_that_was_not_read_has_no_report(story):
-    ledger, batch = story
-    unread = factored.batch(name="unread", rule=Rule(bar=0.9))
+def test_a_stage_that_was_not_read_has_no_report(story):
+    ledger, stage = story
+    unread = factored.stage(name="unread", rule=Rule(bar=0.9))
 
     with pytest.raises(Refused, match="is not registered"):
         reports.report(ledger, unread)
@@ -149,16 +149,16 @@ def test_a_batch_that_was_not_read_has_no_report(story):
 def test_a_read_that_nominates_nothing_says_the_reference_stays(tmp_path):
     ledger = Ledger(tmp_path / "ml-lab")
     factored.ingest(ledger)
-    batch = factored.batch(
+    stage = factored.stage(
         name="strict", factors=(factored.skip, factored.salt), rule=Rule(threshold=9)
     )
-    batches.register(ledger, batch)
+    stages.register(ledger, stage)
     assert not runs.run(
-        ledger, batch.pipelines, batch.evaluation, code_root=REPO
+        ledger, stage.pipelines, stage.evaluation, code_root=REPO
     ).failed
-    batches.read(ledger, batch)
+    stages.read(ledger, stage)
 
-    text = reports.report(ledger, batch, model=False).markdown()
+    text = reports.report(ledger, stage, model=False).markdown()
 
     assert text.startswith("# strict: not nominated\n")
     assert "The reference stays." in text

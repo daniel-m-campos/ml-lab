@@ -1,4 +1,4 @@
-"""``lab register``, ``lab run`` and ``lab read`` on a module that exposes a batch."""
+"""``lab register``, ``lab run`` and ``lab read`` on a module that exposes a stage."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def actor(monkeypatch):
     monkeypatch.setenv("ML_LAB_ACTOR", "tester")
 
 
-def test_a_batch_is_registered_run_read_and_followed_onto_later_windows(
+def test_a_stage_is_registered_run_read_and_followed_onto_later_windows(
     tmp_path, capsys
 ):
     root = tmp_path / "ml-lab"
@@ -28,7 +28,7 @@ def test_a_batch_is_registered_run_read_and_followed_onto_later_windows(
     assert "is not registered" in capsys.readouterr().err
     assert cli.main([*lab, "register", MODULE]) == 0
     out = capsys.readouterr().out
-    assert "batch " in out and "5 runs over 2 factors" in out
+    assert "stage " in out and "5 runs over 2 factors" in out
     assert "| nothing true |" in out
     assert "10 pipelines: 5 new runs of 5, 0 anchors to fit again." in out
 
@@ -53,12 +53,12 @@ def test_a_batch_is_registered_run_read_and_followed_onto_later_windows(
     assert "cli screen was read already; printing the recorded read" in out
     assert "fits 12" in out
     assert "3 windows came after the read." in out
-    assert len(ledger.sql("SELECT * FROM event_read WHERE kind = 'batch'")) == 1
+    assert len(ledger.sql("SELECT * FROM event_read WHERE kind = 'stage'")) == 1
 
 
-def test_a_module_without_a_batch_is_refused(tmp_path, capsys):
+def test_a_module_without_a_stage_is_refused(tmp_path, capsys):
     root = tmp_path / "ml-lab"
     factored.ingest(Ledger(root))
 
     assert cli.main(["--root", str(root), "register", "tests.factored"]) == 1
-    assert "declares no batch" in capsys.readouterr().err
+    assert "declares no stage" in capsys.readouterr().err
