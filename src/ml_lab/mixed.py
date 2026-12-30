@@ -2,15 +2,15 @@
 
 The read decides: it is the plain test of each effect against its scatter across
 windows, with the selection corrected. The mixed model is fitted beside it to say
-where the noise is, in one row per run (a combination and a seed), window and block:
+where the noise is, in one row per treatment, seed, window and block:
 
 - fixed effects: the factors, and groups of aliased pairs when asked for;
-- random parts: the window, a block within its window, a combination within its
+- random parts: the window, a block within its window, a treatment within its
   block, and each factor's own slope by window;
-- the residual: the noise between seeds of one combination in one block.
+- the residual: the noise between seeds of one treatment in one block.
 
-Leaving out the combination within its block treats seeds as independent runs and
-understates every standard error, so that part is kept whenever a combination has
+Leaving out the treatment within its block treats seeds as independent observations and
+understates every standard error, so that part is kept whenever a treatment has
 several seeds. A slope by block is not identifiable with one or two blocks a window
 and is not fitted. An optimiser can report convergence well short of the optimum,
 so the model is fitted with at least two and the higher likelihood is kept. On a
@@ -43,11 +43,11 @@ AGREE = 0.01
 """How far below the best log likelihood another optimiser may stop and still be
 said to agree."""
 WORDS = {
-    "window": "a window's own level, the same for every run in it",
+    "window": "a window's own level, the same for every treatment in it",
     "block": "a block's level within its window",
-    "plot": "a whole plot's level: the runs sharing one level of the expensive factor",
-    "cell": "a combination's level within its block, shared by its seeds",
-    "residual": "the noise between seeds of one combination in one block",
+    "plot": "a whole plot's level: treatments sharing a level of the expensive factor",
+    "cell": "a treatment's level within its block, shared by its seeds",
+    "residual": "the noise between seeds of one treatment in one block",
 }
 
 
@@ -140,7 +140,7 @@ class Mixed:
 def table(
     ledger: Ledger, stage: Stage, metric: str | None = None, blocks: int = 1
 ) -> pl.DataFrame:
-    """A read stage as one row per run, window and block.
+    """A read stage as one row per treatment, seed, window and block.
 
     Parameters
     ----------
@@ -158,7 +158,7 @@ def table(
     Returns
     -------
     pl.DataFrame
-        The columns ``combination``, ``seed``, ``window``, ``block``, ``plot``
+        The columns ``treatment``, ``seed``, ``window``, ``block``, ``plot``
         (the levels of the whole-plot factors, empty without any) and ``y``, then
         one coded column per numeric factor (-1, 0, 1), per categorical factor
         with one option (0, 1), and per option of one with several
@@ -174,7 +174,7 @@ def table(
         raise Refused(f"blocks={blocks}: a window is cut into one or more blocks")
     metric = metric or stage.deciding
     levels = stage.layout.levels
-    combinations = stage.combinations
+    treatments = stage.treatments
     metrics = stage.evaluation.scorer.metrics
     rows: list[dict[str, Any]] = []
     for i, seeds in enumerate(stages.run_scores(ledger, stage)):
@@ -202,7 +202,7 @@ def table(
                 for block, value in enumerate(held):
                     rows.append(
                         {
-                            "combination": combinations[i].name or str(i),
+                            "treatment": treatments[i].name or str(i),
                             "seed": seed,
                             "window": fold["label"],
                             "block": block,
@@ -226,7 +226,7 @@ def describe(
     Parameters
     ----------
     frame : pl.DataFrame
-        One row per run, window and block, as ``table`` returns it.
+        One row per treatment, seed, window and block, as ``table`` returns it.
     factors : Sequence[str]
         The coded columns to fit as fixed effects, each with a slope by window.
     pairs : Sequence[tuple[str, str]], optional
@@ -254,7 +254,7 @@ def describe(
         raise Refused(
             "the mixed model needs statsmodels: pip install 'ml-lab[mixed]'"
         ) from missing
-    held = ["window", "block", "combination", "y", *factors]
+    held = ["window", "block", "treatment", "y", *factors]
     absent = [c for c in held + [c for pair in pairs for c in pair] if c not in frame]
     if len(methods) < 2 or absent or frame["window"].n_unique() < 3:
         raise Refused(
@@ -279,7 +279,7 @@ def describe(
         names[column] = f"{a}:{b}"
     components: dict[str, str] = {}
     block = frame["block"].cast(pl.String)
-    combination = frame["combination"].cast(pl.String)
+    treatment = frame["treatment"].cast(pl.String)
     if block.n_unique() > 1:
         data["block"] = ("b" + block).to_numpy()
         components["block"] = "0 + C(block)"
@@ -287,9 +287,9 @@ def describe(
     if plot is not None and plot.n_unique() > 1:
         data["plot"] = ("p" + plot).to_numpy()
         components["plot"] = "0 + C(plot)"
-    cells = frame.group_by(["window", "block", "combination"]).len()["len"]
+    cells = frame.group_by(["window", "block", "treatment"]).len()["len"]
     if cells.to_numpy().max() > 1:
-        data["cell"] = (block + "|" + combination).to_numpy()
+        data["cell"] = (block + "|" + treatment).to_numpy()
         components["cell"] = "0 + C(cell)"
     components |= {f"{column}_window": f"0 + {column}" for column in safe.values()}
     formula = "y ~ " + " + ".join(fixed)
@@ -351,7 +351,7 @@ def fit(
         As ``table`` and ``describe`` refuse.
     """
     frame = table(ledger, stage, metric, blocks)
-    known = {"combination", "seed", "window", "block", "plot", "y"}
+    known = {"treatment", "seed", "window", "block", "plot", "y"}
     return describe(frame, [c for c in frame.columns if c not in known], pairs=pairs)
 
 
@@ -359,7 +359,7 @@ def fit(
 
 
 def _coded(stage: Stage, levels: Sequence[int]) -> dict[str, float]:
-    """A run's coded columns: a numeric factor's level index, an indicator per
+    """A treatment's coded columns: a numeric factor's level index, an indicator per
     option of a categorical one.
     """
     out: dict[str, float] = {}

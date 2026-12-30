@@ -1,16 +1,16 @@
 """The registered read of a design: effects by window, one nomination, its null.
 
-Every run of a design is scored on every walk-forward window. A window's models were
-all trained before it, so the window is the independent unit and a seed is a
+Every treatment of a design is scored on every walk-forward window. A window's models
+were all trained before it, so the window is the independent unit and a seed is a
 replicate inside it. The read estimates each factor's effect inside each window and
-takes its mean and standard error from the scatter across windows, weighted by
-days. It then makes one choice, the level of each factor to move to, and one
-statistic, the summed effect of the moves over that sum's standard error.
+takes its mean and standard error from the scatter across windows, weighted by days. It
+then makes one choice, the level of each factor to move to, and one statistic, the
+summed effect of the moves over that sum's standard error.
 
 The choice was made on the same windows, so the statistic reads high. The null it is
 judged against makes the same choice: every window's effects are multiplied by one
 sign, the choice is made again and the statistic recomputed, over every sign pattern
-or a sample of them. The combination is nominated when the observed statistic is
+or a sample of them. The treatment is nominated when the observed statistic is
 above ``Rule.bar`` of that null. A nomination was made on all the days read, so it
 is tested by days that come later and by nothing here.
 
@@ -46,7 +46,7 @@ POWER_PATTERNS = 512
 
 @dataclasses.dataclass(frozen=True)
 class Rule:
-    """How a design is read, committed before any of its runs.
+    """How a design is read, committed before any of its treatments.
 
     Attributes
     ----------
@@ -119,7 +119,7 @@ class Read:
     effects : tuple[Effect, ...]
         One per numeric factor and one per option of a categorical factor.
     chosen : dict[str, int]
-        The nominated combination as a level index per factor; 0 keeps the
+        The nominated treatment as a level index per factor; 0 keeps the
         reference level.
     statistic : float
         The summed effect of the moves over its standard error across windows;
@@ -131,18 +131,18 @@ class Read:
     nominated : bool
         Whether ``share`` reached the rule's bar.
     predicted : float
-        The combination's gain over the reference as the effects add up to it. It
+        The treatment's gain over the reference as the effects add up to it. It
         reads high: the moves were chosen for their effects.
     row : int | None
-        The row of ``Design.levels`` that is the combination, or None when it was
+        The row of ``Design.levels`` that is the treatment, or None when it was
         not run and has to be fitted before it is reported.
     persistence : float
         The correlation of a factor's effect between adjacent windows, pooled over
         factors. With none it reads about ``-1 / windows``.
     curvature : Effect | None
-        The reference against what the effects predict at it, when the reference is
-        a run of its own: positive when the centre beats the average of the runs
-        around it.
+        The reference against what the effects predict at it, when the reference is a
+        treatment of its own: positive when the centre beats the average of the
+        treatments around it.
     spread : float
         The standard deviation of an effect across windows, pooled over effects:
         what ``power`` takes.
@@ -175,7 +175,7 @@ class Power:
     nominates : float
         The share of simulated studies that nominate.
     kept : float
-        Among those, the mean count of real factors in the combination.
+        Among those, the mean count of real factors in the treatment.
     passengers : float
         Among those, the mean count of factors moved by chance.
     """
@@ -236,26 +236,26 @@ def read(
     design : Design
         The design that was run.
     values : np.ndarray
-        The response of each run of ``design.levels`` in each window, shape
-        ``(runs, windows)``; a run's seeds are averaged before this.
+        The response of each treatment of ``design.levels`` in each window, shape
+        ``(treatments, windows)``; a treatment's seeds are averaged before this.
     days : Sequence[float] | np.ndarray
         The scored days of each window, the weights.
     rule : Rule
-        The rule committed before the runs.
+        The rule committed before any treatment was scored.
     direction : str, optional
         ``"max"`` when a larger response is better, ``"min"`` when a smaller one.
 
     Returns
     -------
     Read
-        The effects, the nominated combination, the statistic and where it sits in
+        The effects, the nominated treatment, the statistic and where it sits in
         the null.
 
     Raises
     ------
     Refused
-        When ``values`` is not one row per run and one column per window, a value
-        is not finite, the runs are not balanced (a factor's contrast leans on
+        When ``values`` is not one row per treatment and one column per window, a value
+        is not finite, the treatments are not balanced (a factor's contrast leans on
         another's), or the windows are too few for the rule's bar to be reached.
     """
     values = np.asarray(values, dtype=np.float64)
@@ -317,7 +317,7 @@ def grid(
     design : Design
         The design that was run.
     values : Mapping[str, np.ndarray]
-        Per response, what ``read`` takes: shape ``(runs, windows)``.
+        Per response, what ``read`` takes: shape ``(treatments, windows)``.
     days : Sequence[float] | np.ndarray
         The scored days of each window.
     rule : Rule
@@ -393,7 +393,7 @@ def power(
     true value, makes the rule's choice and judges the statistic against its own
     sign-flip null, as ``read`` does. The first ``real`` factors hold the true
     effect, on the high side or the first option; the rest hold none, and any of
-    them in a nominated combination is a passenger. Nothing true is always the
+    them in a nominated treatment is a passenger. Nothing true is always the
     first row: its ``nominates`` is the share of studies that nominate by chance.
 
     Parameters
@@ -519,8 +519,8 @@ def _moves(column: Column) -> list[_Move]:
 
 
 def _contrasts(design: Design) -> tuple[np.ndarray, list[_Move]]:
-    """One row of run weights per move, over the rows of ``design.levels``; the
-    reference takes no part when it is a run of its own.
+    """One row of treatment weights per move, over the rows of ``design.levels``; the
+    reference takes no part when it is a treatment of its own.
     """
     levels = design.levels
     inside = np.ones(len(levels), dtype=bool)
@@ -540,9 +540,10 @@ def _contrasts(design: Design) -> tuple[np.ndarray, list[_Move]]:
     for (a, first), (b, second) in itertools.combinations(enumerate(moves), 2):
         if first.factor != second.factor and abs(table[a] @ table[b]) > 1e-9:
             raise Refused(
-                f"the runs are not balanced: the contrast of {first.factor} leans "
+                f"the treatments are not balanced: the contrast of {first.factor} "
+                "leans "
                 f"on that of {second.factor}. A read decides on a balanced stage; "
-                "lay the runs out with ml_lab.designs and augment with fold_over "
+                "lay the treatments out with ml_lab.designs and augment with fold_over "
                 "or add_factor"
             )
     return table, moves
@@ -606,7 +607,7 @@ def _statistics(
 def _patterns(windows: int, rule: Rule) -> np.ndarray:
     """Sign patterns over the windows, the unchanged one first: every pattern when
     there are no more than ``rule.draws``, a sample otherwise. Adjacent windows
-    share a sign in runs of ``rule.together``.
+    share a sign in groups of ``rule.together``.
     """
     groups = -(-windows // rule.together)
     if 2**groups <= rule.draws:
@@ -652,7 +653,7 @@ def _combination(
 
 
 def _predicted(moves: list[_Move], mean: np.ndarray, chosen: dict[str, int]) -> float:
-    """The chosen combination's gain over the reference as the effects add."""
+    """The chosen treatment's gain over the reference as the effects add."""
     total = 0.0
     for c, move in enumerate(moves):
         level = chosen[move.factor]
@@ -680,7 +681,7 @@ def _curvature(
     moves: list[_Move],
 ) -> Effect | None:
     """The reference against the first-order prediction at it: the mean of the
-    factorial runs, less what each categorical option adds to that mean.
+    factorial treatments, less what each categorical option adds to that mean.
     """
     if not design.centre:
         return None
@@ -747,7 +748,8 @@ def _refuse_shape(design: Design, values: np.ndarray, weights: np.ndarray, rule:
     expected = (len(design.levels), len(weights))
     if values.shape != expected or not np.isfinite(values).all():
         raise Refused(
-            f"a read takes one finite value per run and window, shape {expected}; "
+            f"a read takes one finite value per treatment and window, shape "
+            f"{expected}; "
             f"got {values.shape}"
         )
     if (weights <= 0).any():

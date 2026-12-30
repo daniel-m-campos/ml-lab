@@ -1,7 +1,7 @@
 """The standard report of a read stage, as markdown or one HTML page.
 
 A report prints what the read recorded and reads no score the read did not: the
-outcome in its fixed wording, the nominated combination with its own fit beside
+outcome in its fixed wording, the nominated treatment with its own fit beside
 what the effects predicted, every effect with its interval and window by window,
 the grid of effects on every response, the noise in plain words, the mixed model,
 the design with what it aliases, the power the stage registered, the anchors, and
@@ -59,7 +59,7 @@ class Report:
     result : StageRead
         The recorded read.
     fitted : Fitted | None
-        The nominated combination's own result, once it is scored.
+        The nominated treatment's own result, once it is scored.
     forward : Forward | None
         The nomination on windows that came after the read, once there are any.
     model : Mixed | None
@@ -95,7 +95,7 @@ class Report:
 
     def html(self) -> str:
         """The report as one HTML page: the same sections, the grid shaded by ``t``
-        and the nominated combination's running gain drawn.
+        and the nominated treatment's running gain drawn.
         """
         sections = _sections(self)
         body = []
@@ -195,7 +195,8 @@ def _model(model: Mixed) -> _Section:
     reached = ", ".join(f"{m} {v:.3f}" for m, v in model.likelihoods.items())
     text = [
         "The mixed model is description: the read above decides. It is fitted to "
-        f"{model.rows} rows, one per run, window and block, and the {model.method} "
+        f"{model.rows} rows, one per treatment, seed, window and block, and the "
+        f"{model.method} "
         f"fit was kept (log likelihoods: {reached})."
     ]
     if not model.agreed:
@@ -220,7 +221,7 @@ def _outcome(report: Report) -> _Section:
     days = sum(held.days)
     if held.read.nominated:
         lead = (
-            f"Nominated on all days. The combination below was chosen and judged "
+            f"Nominated on all days. The treatment below was chosen and judged "
             f"on the same {days} days in {len(held.days)} windows, so nothing here "
             "tests it. Its test is the days that come later."
         )
@@ -239,7 +240,7 @@ def _nomination(report: Report) -> _Section:
     read = held.read
     moved = [name for name, level in read.chosen.items() if level]
     if not moved:
-        text = ["No factor's effect cleared the rule, so no combination is nominated."]
+        text = ["No factor's effect cleared the rule, so no treatment is nominated."]
         return _Section("The nomination", text)
     rows = [
         [
@@ -260,13 +261,13 @@ def _nomination(report: Report) -> _Section:
     tables = [_Table(["factor", "reference", "nominated"], rows)]
     if report.fitted is None:
         text.append(
-            "The combination is not scored yet. Fit it and print this report "
+            "The treatment is not scored yet. Fit it and print this report "
             "again: its own result is the number to quote."
         )
     else:
         gain = report.fitted.gain
         text.append(
-            f"As fitted, the combination gains {_n(gain.mean)} over the reference "
+            f"As fitted, the treatment gains {_n(gain.mean)} over the reference "
             f"(standard error {_n(gain.se)}, t {_n(gain.t)}), against the "
             f"{_n(report.fitted.predicted)} the effects predicted."
         )
@@ -377,7 +378,7 @@ def _grid(report: Report) -> _Section:
     if held.fixed:
         text.append(
             f"{', '.join(held.fixed)}: held fixed by the comparison's own rules, "
-            "so it cannot respond and is not counted. Score the runs under an "
+            "so it cannot respond and is not counted. Score the treatments under an "
             "unmatched evaluation to read it."
         )
     header = ["move", *(_response(report, r) for r in responses)]
@@ -399,14 +400,14 @@ def _noise(report: Report) -> _Section:
     ]
     if held.seed_sd is not None:
         text.append(
-            f"Between seeds of one combination in one window the standard "
+            f"Between seeds of one treatment in one window the standard "
             f"deviation is {_n(held.seed_sd)}."
         )
     if held.copies:
         text.append(
-            f"Seeds that predict identically, so their replicates are one run "
+            f"Seeds that predict identically, so their replicates are one treatment "
             f"counted several times: {', '.join(held.copies)}. The seed reaches "
-            "nothing random in these combinations."
+            "nothing random in these treatments."
         )
     return _Section("Noise", text)
 
@@ -416,7 +417,8 @@ def _design(report: Report) -> _Section:
     design, power = held["design"], held["power"]
     said = {2: "II", 3: "III", 4: "IV", 5: "V or higher"}[design["resolution"]]
     text = [
-        f"{len(held['runs'])} runs over {len(held['factors'])} factors, resolution "
+        f"{len(held['treatments'])} treatments over {len(held['factors'])} factors, "
+        "resolution "
         f"{said}, read by this rule: {_rule(held['rule'])}."
     ]
     if design["generators"]:
@@ -465,7 +467,7 @@ def _design(report: Report) -> _Section:
             )
         )
         text.append(
-            "Anchors are earlier runs fitted again; each reproduced its earlier "
+            "Anchors are earlier treatments fitted again; each reproduced its earlier "
             "predictions byte for byte before this stage was read."
         )
     return _Section("Design and power", text, tables)
@@ -513,13 +515,13 @@ def _later(report: Report) -> _Section:
     gain = after.gain
     text = [
         f"{len(after.labels)} windows came after the read. On them the nominated "
-        f"combination gains {_n(gain.mean)} over the reference"
+        f"treatment gains {_n(gain.mean)} over the reference"
         + (
             f" (standard error {_n(gain.se)}, t {_n(gain.t)})."
             if len(after.labels) > 1
             else "; one window gives no standard error."
         ),
-        f"On the windows the read used, where the combination was chosen, the "
+        f"On the windows the read used, where the treatment was chosen, the "
         f"gain was {_n(after.before)}. Only the later windows test it.",
     ]
     rows = [
@@ -663,7 +665,7 @@ def _chart(labels: list[str], running: list[float], read: int) -> str:
     zero = at(0, 0.0)[1]
     parts = [
         f'<svg viewBox="0 0 {width} {height}" role="img" '
-        'aria-label="Running gain of the nominated combination over the reference">',
+        'aria-label="Running gain of the nominated treatment over the reference">',
         f'<line class="axis" x1="{pad}" y1="{zero:.1f}" x2="{width - pad}" '
         f'y2="{zero:.1f}"/>',
         f'<polyline class="read" points="{before}"/>',
@@ -684,7 +686,7 @@ def _chart(labels: list[str], running: list[float], read: int) -> str:
         f'<text x="{width - pad}" y="{height - 10}" text-anchor="end">'
         f"{html.escape(labels[-1])}</text>",
         "</svg>",
-        '<p class="caption">Running gain of the nominated combination over the '
+        '<p class="caption">Running gain of the nominated treatment over the '
         "reference, weighted by days.</p>",
     ]
     return "\n".join(parts)

@@ -28,9 +28,9 @@ def test_a_stage_is_registered_run_read_and_followed_onto_later_windows(
     assert "is not registered" in capsys.readouterr().err
     assert cli.main([*lab, "register", MODULE]) == 0
     out = capsys.readouterr().out
-    assert "stage " in out and "5 runs over 2 factors" in out
+    assert "stage " in out and "5 treatments over 2 factors" in out
     assert "| nothing true |" in out
-    assert "10 pipelines: 5 new runs of 5, 0 anchors to fit again." in out
+    assert "10 pipelines: 5 new treatments of 5, 0 anchors to fit again." in out
 
     assert cli.main([*lab, "read", MODULE]) == 1
     assert "have no score" in capsys.readouterr().err

@@ -19,10 +19,10 @@ only ``lab ingest`` creates one, and ``lab run`` refuses a root without a ledger
 actor comes from ``ML_LAB_ACTOR``; every verb refuses it unset.
 
 A module that exposes ``stage``, an ``ml_lab.stages.Stage``, is a registered design:
-``lab register`` records it before its runs are scored and prints its design and
+``lab register`` records it before its treatments are scored and prints its design and
 power statement, ``lab run`` fits its pipelines under its evaluation without the
-module listing them, and ``lab read`` reads it once, fits the nominated combination
-when the design did not run it, scores the reference and that combination on any
+module listing them, and ``lab read`` reads it once, fits the nominated treatment
+when the design did not run it, scores the reference and that treatment on any
 windows appended since, and prints the report. ``lab read`` again prints the
 recorded read; it is not another look.
 
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser(
         "register",
         parents=[rooted],
-        help="record a stage before its runs are scored; prints its design and power",
+        help="record a stage before it is scored; prints its design and power",
     )
     p.add_argument("module", help="module name or .py path exposing stage")
     p.set_defaults(handler=_register)
@@ -190,10 +190,10 @@ def _register(args: argparse.Namespace, ledger: Ledger) -> int:
     print()
     print(reads.power_markdown(stages.power_statement(ledger, stage)))
     listed = stages.registration(ledger, stage)
-    fresh = sum(not run["carried"] for run in listed["runs"])
+    fresh = sum(not held["carried"] for held in listed["treatments"])
     print(
-        f"\n{len(stage.pipelines)} pipelines: {fresh} new runs of "
-        f"{len(listed['runs'])}, {len(listed['anchors'])} anchors to fit again. "
+        f"\n{len(stage.pipelines)} pipelines: {fresh} new treatments of "
+        f"{len(listed['treatments'])}, {len(listed['anchors'])} anchors to fit again. "
         f"Next: lab run {args.module}, then lab read {args.module}"
     )
     return 0
@@ -534,7 +534,7 @@ def _stage(module: Any, spec: str) -> Stage:
 def _fit_nominated(
     ledger: Ledger, stage: Stage, result: stages.StageRead, root: pathlib.Path
 ):
-    """Score the reference and the nominated combination under the evaluation the
+    """Score the reference and the nominated treatment under the evaluation the
     stage was read on and, when rows were appended since, under the one on the
     longer dataset, which fits only the new windows.
     """

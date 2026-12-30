@@ -33,8 +33,8 @@ def _planted(
     noise: float = 0.0,
     seed: int = 0,
 ) -> np.ndarray:
-    """Each run's response per window: the factors' gains at its levels, plus a level
-    per window every run shares and noise of its own.
+    """Each treatment's response per window: the factors' gains at its levels, plus a
+    level per window every treatment shares and noise of its own.
     """
     random = np.random.default_rng(seed)
     levels = design.levels.astype(float)
@@ -273,7 +273,7 @@ def test_read_refuses_a_rule_the_windows_cannot_serve(days, rule, message):
 def test_read_refuses_values_of_another_shape():
     design = fraction(_plain("ab"))
 
-    with pytest.raises(Refused, match="one finite value per run and window"):
+    with pytest.raises(Refused, match="one finite value per treatment and window"):
         read(design, np.zeros((3, 8)), DAYS, Rule())
 
 

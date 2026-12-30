@@ -14,7 +14,7 @@ def _plain(names: str) -> list[Column]:
 
 
 @pytest.mark.parametrize(
-    ("names", "runs", "resolution"),
+    ("names", "treatments", "resolution"),
     [
         ("abc", 4, 3),
         ("abcd", 8, 4),
@@ -26,11 +26,11 @@ def _plain(names: str) -> list[Column]:
         ("abc", None, 5),
     ],
 )
-def test_fraction_reaches_the_tabled_resolution(names, runs, resolution):
-    design = fraction(_plain(names), runs)
+def test_fraction_reaches_the_tabled_resolution(names, treatments, resolution):
+    design = fraction(_plain(names), treatments)
 
     assert design.resolution == resolution
-    assert len(design.signs) == (runs or 2 ** len(names))
+    assert len(design.signs) == (treatments or 2 ** len(names))
 
 
 def test_reference_is_a_factorial_run_when_every_factor_is_categorical():
@@ -123,25 +123,25 @@ def test_whole_plot_factor_repeats_the_fraction_inside_each_level():
 def test_markdown_states_runs_resolution_and_aliases():
     text = fraction(_plain("abc"), 4).markdown()
 
-    assert "4 runs over 3 factors, resolution III." in text
+    assert "4 treatments over 3 factors, resolution III." in text
     assert "- a with b:c" in text
     assert "| 0 (reference) | reference | reference | reference |" in text
 
 
 @pytest.mark.parametrize(
-    ("columns", "runs", "message"),
+    ("columns", "treatments", "message"),
     [
         ([Column("a")], None, "at least two factors"),
         ([Column("a"), Column("a")], None, "each named once"),
         ([Column("a", options=4), Column("b")], None, "one to 3 options"),
         (_plain("abc"), 6, "power of two"),
-        (_plain("abcdefgh"), 8, "do not fit 8 runs"),
+        (_plain("abcdefgh"), 8, "do not fit 8 treatments"),
         ([Column("a", whole=True), Column("b", whole=True)], None, "whole-plot"),
     ],
 )
-def test_fraction_refuses_what_it_cannot_lay_out(columns, runs, message):
+def test_fraction_refuses_what_it_cannot_lay_out(columns, treatments, message):
     with pytest.raises(Refused, match=message):
-        fraction(columns, runs)
+        fraction(columns, treatments)
 
 
 def test_runs_that_are_no_regular_fraction_have_no_alias_report():

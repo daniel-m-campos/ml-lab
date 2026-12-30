@@ -65,7 +65,7 @@ def test_register_records_the_design_the_rule_and_the_power_statement(screen):
     (held,) = ledger.sql("SELECT * FROM event_stage")
     table = stages.power_statement(ledger, stage)
 
-    assert (held["name"], held["runs"], held["deciding"]) == ("screen", 9, "ic")
+    assert (held["name"], held["treatments"], held["deciding"]) == ("screen", 9, "ic")
     assert held["resolution"] == 5
     assert [row.effect for row in table] == [0.0, 0.01, 0.03]
     assert 0.14 < table[0].nominates < 0.26
@@ -101,10 +101,10 @@ def test_register_again_writes_nothing_and_a_changed_stage_needs_a_new_name(scre
         stages.register(ledger, changed)
 
 
-def test_a_run_scored_before_its_stage_is_registered_is_refused(tmp_path_factory):
+def test_a_treatment_scored_before_its_stage_is_registered_is_refused(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "early")
     stage = factored.stage(seeds=(), seeded=None)
-    early = stage.combinations[1]
+    early = stage.treatments[1]
     runs.run(ledger, [early], stage.evaluation, code_root=REPO)
 
     with pytest.raises(Refused, match="already have scores"):
@@ -216,7 +216,7 @@ def test_a_stage_is_read_once_and_the_read_is_kept(screen):
     assert (result.looks, result.false_expected) == (1, pytest.approx(0.2))
 
 
-def test_the_combination_as_fitted_is_read_beside_its_prediction(screen):
+def test_the_treatment_as_fitted_is_read_beside_its_prediction(screen):
     ledger, stage, result = screen
 
     own = stages.fitted(ledger, stage)
@@ -227,19 +227,20 @@ def test_the_combination_as_fitted_is_read_beside_its_prediction(screen):
     assert len(own.gain.by_window) == 10
 
 
-def test_views_list_every_run_with_its_levels_and_scores(screen):
-    ledger, _, _ = screen
+def test_views_list_every_treatment_with_its_levels_and_scores(screen):
+    ledger, _, result = screen
 
-    runs_listed = ledger.sql("SELECT * FROM stage_run ORDER BY row, seed")
-    scores = ledger.sql("SELECT COUNT(*) AS n FROM run_table WHERE metric = 'ic'")
+    listed = ledger.sql("SELECT * FROM stage_treatment ORDER BY treatment, seed")
+    scores = ledger.sql("SELECT COUNT(*) AS n FROM response_table WHERE metric = 'ic'")
     (read,) = ledger.sql("SELECT * FROM event_read")
 
-    assert len(runs_listed) == 18
-    assert runs_listed[0]["levels"] == '{"jitter":0,"skip":0,"salt":0}'
-    assert runs_listed[2]["said"] == (
+    assert len(listed) == 18
+    assert listed[0]["levels"] == '{"jitter":0,"skip":0,"salt":0}'
+    assert listed[2]["said"] == (
         '{"jitter":"0.2","skip":"reference","salt":"reference"}'
     )
     assert scores == [{"n": 180}]
+    assert read["treatment"] == result.treatment
     assert (read["stage_name"], read["outcome"], read["looks"]) == (
         "screen",
         NOMINATED,
@@ -250,7 +251,7 @@ def test_views_list_every_run_with_its_levels_and_scores(screen):
 def test_a_changed_stage_is_not_read_under_the_registered_name(screen):
     ledger, stage, _ = screen
 
-    with pytest.raises(Refused, match="declares other runs"):
+    with pytest.raises(Refused, match="declares other treatments"):
         stages.recorded(ledger, dataclasses.replace(stage, seeds=(1, 2, 3)))
 
 
@@ -276,7 +277,9 @@ def test_every_part_a_read_takes_from_a_stage_is_held_to_its_registration(
 # A second stage on the same days ====================================================
 
 
-def test_a_later_stage_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_factory):
+def test_a_later_stage_anchors_on_earlier_treatments_and_counts_the_looks(
+    tmp_path_factory,
+):
     ledger = _ledger(tmp_path_factory, "grown")
     first = factored.stage(
         name="first", factors=(factored.skip, factored.salt), responses=()
@@ -297,9 +300,10 @@ def test_a_later_stage_anchors_on_earlier_runs_and_counts_the_looks(tmp_path_fac
     anchored = dataclasses.replace(second, anchors=tuple(first.pipelines[:2]))
     stages.register(ledger, anchored)
     carried = ledger.sql(
-        "SELECT DISTINCT row, carried FROM stage_run WHERE stage_name = 'second'"
+        "SELECT DISTINCT treatment, carried FROM stage_treatment "
+        "WHERE stage_name = 'second'"
     )
-    assert [r["carried"] for r in sorted(carried, key=lambda r: r["row"])] == (
+    assert [r["carried"] for r in sorted(carried, key=lambda r: r["treatment"])] == (
         [1] * 4 + [0] * 4
     )
 
@@ -361,7 +365,7 @@ def test_a_combination_the_design_did_not_run_is_fitted_after_the_read(
     stage = factored.stage(
         name="half",
         factors=(calm, factored.skip, factored.salt),
-        runs=4,
+        size=4,
         rule=Rule(threshold=2.0),
     )
     stages.register(ledger, stage)
@@ -413,7 +417,7 @@ def test_a_nomination_is_tested_on_the_windows_that_come_after(tmp_path_factory)
     assert kept is not None and kept.labels == result.labels
     assert len(stages.looks(ledger, stage.evaluation)) == 1
     with pytest.raises(Refused, match="names no anchors"):
-        stages.register(ledger, factored.stage(name="later", runs=4))
+        stages.register(ledger, factored.stage(name="later", size=4))
 
 
 def test_an_effect_is_compared_across_a_move_of_the_reference(tmp_path_factory):

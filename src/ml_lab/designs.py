@@ -3,12 +3,12 @@
 A design is centred on a reference recipe: the centre of every numeric factor and the
 default level of every categorical one. A numeric factor is run below and above its
 centre, a categorical factor at its reference level and at each alternative. The
-factorial runs are a regular fraction of a two-level design, so every main effect is a
-balanced contrast and the alias report is exact; the reference is a run of its own
-whenever the fraction does not already hold it, which it never does once a factor is
-numeric. A cell of ``Design.levels`` is a level index: -1, 0 and +1 for a numeric
-factor, 0 for a categorical factor's reference level and 1, 2, 3 for its options. The
-reference is the row of zeros.
+factorial treatments are a regular fraction of a two-level design, so every main effect
+is a balanced contrast and the alias report is exact; the reference is a treatment of
+its own whenever the fraction does not already hold it, which it never does once a
+factor is numeric. A cell of ``Design.levels`` is a level index: -1, 0 and +1 for a
+numeric factor, 0 for a categorical factor's reference level and 1, 2, 3 for its
+options. The reference is the row of zeros.
 
 A design is plain arrays. ``ml_lab.stages`` turns its rows into pipelines and
 ``ml_lab.reads`` reads the scores back.
@@ -16,7 +16,7 @@ A design is plain arrays. ``ml_lab.stages`` turns its rows into pipelines and
 Examples
 --------
 >>> design = fraction([Column("depth", numeric=True), Column("rate", numeric=True),
-...                    Column("encoder")], runs=4)
+...                    Column("encoder")], size=4)
 >>> design.levels.tolist()
 [[0, 0, 0], [-1, -1, 0], [1, -1, 1], [-1, 1, 1], [1, 1, 0]]
 >>> design.resolution
@@ -92,14 +92,14 @@ class Aliases:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Design:
-    """The runs of a design and how they were laid out.
+    """The treatments of a design and how they were laid out.
 
     Attributes
     ----------
     columns : tuple[Column, ...]
         The factors, in the order of ``levels``' columns.
     signs : np.ndarray
-        The factorial runs as -1 and +1, one column per two-level column: a factor
+        The factorial treatments as -1 and +1, one column per two-level column: a factor
         with two or three options holds two.
     generators : tuple[str, ...]
         How each generated column was made from the others, as ``"e = a*b*c"``; empty
@@ -116,7 +116,7 @@ class Design:
 
     @property
     def factorial(self) -> np.ndarray:
-        """The factorial runs as level indices, one column per factor."""
+        """The factorial treatments as level indices, one column per factor."""
         out = np.zeros((len(self.signs), len(self.columns)), dtype=np.int8)
         at = 0
         for j, column in enumerate(self.columns):
@@ -127,18 +127,22 @@ class Design:
 
     @property
     def centre(self) -> bool:
-        """Whether the reference is a run of its own, outside the factorial runs."""
+        """Whether the reference is a treatment of its own, outside the factorial
+        treatments.
+        """
         return not (self.factorial == 0).all(axis=1).any()
 
     @property
     def levels(self) -> np.ndarray:
-        """Every run as level indices: the reference first when it is a run of its
-        own, then the factorial runs.
+        """Every treatment as level indices: the reference first when it is a treatment
+        of its own, then the factorial treatments.
         """
-        runs = self.factorial
+        treatments = self.factorial
         if not self.centre:
-            return runs
-        return np.vstack([np.zeros((1, runs.shape[1]), dtype=np.int8), runs])
+            return treatments
+        return np.vstack(
+            [np.zeros((1, treatments.shape[1]), dtype=np.int8), treatments]
+        )
 
     @property
     def reference(self) -> int:
@@ -180,7 +184,7 @@ class Design:
                 if overlap > 1e-9:
                     raise Refused(
                         f"{term} and {group[0]} overlap in part ({overlap:.2f}); the "
-                        "runs are not a regular two-level fraction, so their "
+                        "treatments are not a regular two-level fraction, so their "
                         "effects are neither separable nor aliased"
                     )
             else:
@@ -207,16 +211,16 @@ class Design:
         return Aliases(mains, tuple(pairs), resolution)
 
     def markdown(self) -> str:
-        """The runs and the alias report as a markdown section."""
+        """The treatments and the alias report as a markdown section."""
         aliases = self.aliases()
         said = {2: "II", 3: "III", 4: "IV", 5: "V or higher"}[aliases.resolution]
         lines = [
-            f"{len(self.levels)} runs over {len(self.columns)} factors, "
+            f"{len(self.levels)} treatments over {len(self.columns)} factors, "
             f"resolution {said}."
         ]
         if self.generators:
             lines.append("Generators: " + ", ".join(self.generators) + ".")
-        lines += ["", "| run | " + " | ".join(self.factors) + " |"]
+        lines += ["", "| treatment | " + " | ".join(self.factors) + " |"]
         lines.append("|---|" + "---|" * len(self.columns))
         for i, row in enumerate(self.levels):
             cells = " | ".join(
@@ -238,41 +242,42 @@ class Design:
 # Public Functions ===================================================================
 
 
-def fraction(columns: Sequence[Column], runs: int | None = None) -> Design:
-    """A regular two-level fraction of the factors, with the reference as a run.
+def fraction(columns: Sequence[Column], size: int | None = None) -> Design:
+    """A regular two-level fraction of the factors, with the reference as a treatment.
 
-    The cheap factors share ``runs`` factorial runs: the first ``log2(runs)``
-    two-level columns are laid out in full and each further column is a product of
-    some of them, chosen for the highest resolution and then the fewest two-factor
-    interactions sharing a contrast. Signs are set so that the run with every factor
-    at its low or reference level is in the fraction. A whole-plot factor is not
+    The cheap factors share ``size`` factorial treatments: the first ``log2(size)``
+    two-level columns are laid out in full and each further column is a product of some
+    of them, chosen for the highest resolution and then the fewest two-factor
+    interactions sharing a contrast. Signs are set so that the treatment with every
+    factor at its low or reference level is in the fraction. A whole-plot factor is not
     part of the fraction: the fraction is repeated inside each of its levels, so a
-    cached level serves every run of its plot.
+    cached level serves every treatment of its plot.
 
     Parameters
     ----------
     columns : Sequence[Column]
         The factors, at least two.
-    runs : int, optional
-        The factorial runs of the cheap factors, a power of two; the full factorial
-        when not given.
+    size : int, optional
+        The factorial treatments of the cheap factors, a power of two; the full
+        factorial when not given.
 
     Returns
     -------
     Design
-        The fraction; its ``levels`` add the reference when no factorial run is it.
+        The fraction; its ``levels`` add the reference when no factorial treatment is
+        it.
 
     Raises
     ------
     Refused
         When there are fewer than two factors, a name repeats, a factor has no or
-        more than three options, ``runs`` is not a power of two, or the cheap factors
-        do not fit ``runs`` with every main effect clear of the others.
+        more than three options, ``size`` is not a power of two, or the cheap factors
+        do not fit ``size`` with every main effect clear of the others.
 
     Examples
     --------
     >>> six = [Column(name) for name in "abcdef"]
-    >>> fraction(six, runs=16).resolution
+    >>> fraction(six, size=16).resolution
     4
     """
     columns = tuple(columns)
@@ -280,11 +285,11 @@ def fraction(columns: Sequence[Column], runs: int | None = None) -> Design:
     cheap = [c for c in columns if not c.whole]
     width = sum(c.width for c in cheap)
     full = 2**width
-    count = full if runs is None else runs
+    count = full if size is None else size
     if count < 2 or count & (count - 1) or count > full:
         raise Refused(
-            f"runs={count}: the cheap factors take {width} two-level columns, so the "
-            f"factorial runs are a power of two up to {full}"
+            f"size={count}: the cheap factors take {width} two-level columns, so the "
+            f"factorial treatments are a power of two up to {full}"
         )
     basic = count.bit_length() - 1
     signs, words = _fraction(cheap, basic)
@@ -306,7 +311,7 @@ def fraction(columns: Sequence[Column], runs: int | None = None) -> Design:
 
 
 def fold_over(design: Design, factor: str | None = None) -> Design:
-    """The design with its mirror runs added, which separates aliased effects.
+    """The design with its mirror treatments added, which separates aliased effects.
 
     A full fold-over reverses every two-level column; added to a resolution III
     fraction it clears every main effect of the two-factor interactions. Folding on
@@ -323,8 +328,8 @@ def fold_over(design: Design, factor: str | None = None) -> Design:
     Returns
     -------
     Design
-        The earlier runs followed by the new ones, twice the factorial runs. The new
-        runs are ``added(design, folded)``.
+        The earlier treatments followed by the new ones, twice the factorial treatments.
+        The new treatments are ``added(design, folded)``.
 
     Raises
     ------
@@ -346,12 +351,12 @@ def fold_over(design: Design, factor: str | None = None) -> Design:
 
 
 def add_factor(design: Design, column: Column) -> Design:
-    """The design with a new categorical factor, every earlier run at its reference
-    level.
+    """The design with a new categorical factor, every earlier treatment at its
+    reference level.
 
-    The earlier runs are repeated with the new factor at its alternative, so the
+    The earlier treatments are repeated with the new factor at its alternative, so the
     factor is a full extra column and no effect that was clear loses that. A numeric
-    factor cannot be added this way: the earlier runs sit at its centre, not below
+    factor cannot be added this way: the earlier treatments sit at its centre, not below
     it, so it enters a new stage.
 
     Parameters
@@ -364,7 +369,7 @@ def add_factor(design: Design, column: Column) -> Design:
     Returns
     -------
     Design
-        The earlier runs followed by the new ones.
+        The earlier treatments followed by the new ones.
 
     Raises
     ------
@@ -384,7 +389,7 @@ def add_factor(design: Design, column: Column) -> Design:
 
 
 def added(before: Design, after: Design) -> np.ndarray:
-    """The runs of ``after`` that ``before`` does not hold, as level indices over
+    """The treatments of ``after`` that ``before`` does not hold, as level indices over
     ``after``'s factors; a factor ``before`` lacks sits at its reference there.
     """
     held = np.zeros((len(before.levels), len(after.columns)), dtype=np.int8)
@@ -430,7 +435,8 @@ def _fraction(
     need = width - basic
     if need > len(candidates):
         raise Refused(
-            f"{width} two-level columns do not fit {2**basic} runs; raise runs or "
+            f"{width} two-level columns do not fit {2**basic} treatments; raise size "
+            "or "
             "drop a factor"
         )
 
@@ -470,8 +476,9 @@ def _fraction(
         best = tuple(chosen)
     if need and badness(best)[0]:
         raise Refused(
-            f"{width} two-level columns do not fit {2**basic} runs with every main "
-            "effect clear of the others; raise runs or drop a factor"
+            f"{width} two-level columns do not fit {2**basic} treatments with every "
+            "main "
+            "effect clear of the others; raise size or drop a factor"
         )
     return build(best), tuple(best)
 

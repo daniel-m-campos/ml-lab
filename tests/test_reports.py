@@ -58,7 +58,7 @@ def test_report_prints_the_combination_as_fitted_beside_its_prediction(story):
 
     assert found.fitted is not None
     assert "That number reads high" in text
-    assert "As fitted, the combination gains" in text
+    assert "As fitted, the treatment gains" in text
     assert "| jitter | 0.6 | 0.2 |" in text
     assert "| window | days | gain | running gain |" in text
 
@@ -84,7 +84,7 @@ def test_report_has_every_section_a_reader_needs(story):
     assert "These days have been read 1 time, this read included." in text
     assert "3 windows came after the read." in text
     assert "Only the later windows test it." in text
-    assert "the noise between seeds of one combination in one block" in text
+    assert "the noise between seeds of one treatment in one block" in text
 
 
 def test_html_shades_the_grid_and_draws_the_running_gain(story):

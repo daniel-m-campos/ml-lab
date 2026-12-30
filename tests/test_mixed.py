@@ -38,7 +38,7 @@ def _planted(windows: int = 40, blocks: int = 2, seeds: int = 3) -> pl.DataFrame
                     y = 0.5 * a + (slope - 0.3) * c + level + within + cell
                     rows.append(
                         {
-                            "combination": f"c{i}",
+                            "treatment": f"c{i}",
                             "seed": seed,
                             "window": f"w{w}",
                             "block": block,
@@ -131,8 +131,8 @@ def test_a_read_stage_is_described_by_window_and_block(tmp_path):
 
     assert whole.shape == (18 * 10, 9) and halves.shape == (18 * 10 * 2, 9)
     assert set(whole["jitter"].unique()) == {-1.0, 0.0, 1.0}
-    paired = halves.group_by(["combination", "seed", "window"]).agg(pl.col("y").mean())
-    joined = paired.join(whole, on=["combination", "seed", "window"])
+    paired = halves.group_by(["treatment", "seed", "window"]).agg(pl.col("y").mean())
+    joined = paired.join(whole, on=["treatment", "seed", "window"])
     assert np.allclose(joined["y"], joined["y_right"])
     terms = {t.name: t for t in described.terms}
     effects = {e.factor: e for e in result.read.effects}

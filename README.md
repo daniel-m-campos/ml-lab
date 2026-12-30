@@ -179,7 +179,7 @@ def evaluations(dataset: str) -> list[Evaluation]:
 
 ## A study as stages
 
-With a clock, a study can run as one record that grows. Every run is scored on every walk-forward window, no day is held back, and a design is registered before its runs and read once. A module that exposes `stage` is a registered design:
+With a clock, a study can run as one record that grows. Every treatment is scored on every walk-forward window, no day is held back, and a design is registered before its treatments and read once. A module that exposes `stage` is a registered design:
 
 ```python
 # project/screen.py
@@ -207,12 +207,12 @@ stage = ml_lab.Stage(
 ```
 
 ```
-lab register project/screen.py                        # before any run: prints the design, what it aliases and the power table
+lab register project/screen.py                        # before any treatment: prints the design, what it aliases and the power table
 lab run project/screen.py                             # fits the stage's pipelines under its evaluation
 lab read project/screen.py --report screen.html       # the one read, then the report; again prints the recorded read
 ```
 
-The read takes each factor's effect in every window, weights the windows by days, and picks the moves that clear the threshold. It then makes that same choice again under every sign pattern of the windows, so the statistic is judged against a null that includes the choosing. The outcome is worded `nominated on all days` or `not nominated`: the combination was chosen and judged on the same days, and its test is the days that come later. When rows are appended, `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. `ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) adds a mixed model to the report as description. Rows with no time order keep the val and test ranges above.
+The read takes each factor's effect in every window, weights the windows by days, and picks the moves that clear the threshold. It then makes that same choice again under every sign pattern of the windows, so the statistic is judged against a null that includes the choosing. The outcome is worded `nominated on all days` or `not nominated`: the treatment was chosen and judged on the same days, and its test is the days that come later. When rows are appended, `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. `ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) adds a mixed model to the report as description. Rows with no time order keep the val and test ranges above.
 
 ## Run and read
 

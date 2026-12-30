@@ -356,26 +356,26 @@ CREATE VIEW event_stage AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.design.generators') AS generators,
   json_extract(payload,'$.design.mains') AS mains,
   json_extract(payload,'$.design.pairs') AS pairs,
-  json_array_length(payload,'$.runs') AS runs,
+  json_array_length(payload,'$.treatments') AS treatments,
   json_extract(payload,'$.anchors') AS anchors,
   json_extract(payload,'$.power') AS power
 FROM event WHERE type='stage_registered';
 
-CREATE VIEW stage_run AS SELECT b.id AS stage, b.key AS stage_name,
+CREATE VIEW stage_treatment AS SELECT b.id AS stage, b.key AS stage_name,
   b.stream AS backbone, json_extract(b.payload,'$.evaluation') AS evaluation,
-  json_extract(r.value,'$.row') AS row,
-  json_extract(r.value,'$.name') AS run, s.key AS seed, s.value AS pipeline,
+  json_extract(r.value,'$.row') AS treatment,
+  json_extract(r.value,'$.name') AS treatment_name, s.key AS seed, s.value AS pipeline,
   json_extract(r.value,'$.carried') AS carried,
   json_extract(r.value,'$.levels') AS levels,
   json_extract(r.value,'$.said') AS said
-FROM event b, json_each(b.payload,'$.runs') r, json_each(r.value,'$.seeds') s
+FROM event b, json_each(b.payload,'$.treatments') r, json_each(r.value,'$.seeds') s
 WHERE b.type='stage_registered';
 
-CREATE VIEW run_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
-  r.row, r.run,
+CREATE VIEW response_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
+  r.treatment, r.treatment_name,
   r.seed, r.pipeline, r.carried, r.levels, r.said, f.fold, f.label AS window,
   f.metric, f.value
-FROM stage_run r
+FROM stage_treatment r
 JOIN score_latest l ON l.evaluation = r.evaluation AND l.pipeline = r.pipeline
 JOIN score_fold f ON f.score = l.score;
 
@@ -393,7 +393,7 @@ CREATE VIEW event_read AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.read.predicted') AS predicted,
   json_extract(payload,'$.read.chosen') AS chosen,
   json_extract(payload,'$.levels') AS levels,
-  json_extract(payload,'$.combination') AS combination
+  json_extract(payload,'$.treatment') AS treatment
 FROM event WHERE type='read_recorded';
 
 CREATE VIEW event_failure AS SELECT seq, id, at, actor, host,

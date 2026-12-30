@@ -1,14 +1,14 @@
-"""Stages: a design registered before its runs, read once, on one growing record.
+"""Stages: a design registered before its treatments, read once, on one growing record.
 
 A study works on one backbone, an evaluation: a dataset, its walk-forward windows and
 its scorer. Everything tried on it is a factor with named levels, and every set of
-runs is a stage. A stage is registered before any of its runs is scored: its
+treatments is a stage. A stage is registered before any of its treatments is scored: its
 question, its design, the response that decides, the rule of the read and what that
 rule can detect. ``lab run`` then fits and scores its pipelines like any others, and
 ``read`` reads them once, by the registered rule.
 
-The record is the ledger's own. A run is a pipeline, so its absolute levels are its
-declared fields (a depth of 6, not "high"), and coding against a reference happens
+The record is the ledger's own. A treatment is a pipeline, so its absolute levels are
+its declared fields (a depth of 6, not "high"), and coding against a reference happens
 when a stage is read. Three event types are added: ``factor_registered``,
 ``stage_registered`` and ``read_recorded``. Looking at scores before the read is not
 prevented; reads are counted and the count is reported.
@@ -127,9 +127,9 @@ class Response:
     description : str
         What it measures, for the report.
     fixed : bool
-        Whether the comparison's own rules hold it equal across runs, as an
+        Whether the comparison's own rules hold it equal across treatments, as an
         activity rate matched between models is. Such a response cannot respond,
-        so it is shown and left out of the count of clear cells; score the runs
+        so it is shown and left out of the count of clear cells; score the treatments
         under a second, unmatched evaluation to read it.
     """
 
@@ -140,7 +140,7 @@ class Response:
 
 @dataclasses.dataclass(frozen=True)
 class Stage:
-    """A set of runs and how they will be read, declared before any is scored.
+    """A set of treatments and how they will be read, declared before any is scored.
 
     Attributes
     ----------
@@ -164,13 +164,13 @@ class Stage:
         The true effect sizes the power statement is made for.
     rule : Rule
         The rule of the read.
-    runs : int | None
-        The factorial runs of the cheap factors; the full factorial when None.
+    size : int | None
+        The factorial treatments of the cheap factors; the full factorial when None.
     design : Design | None
         The design, when it augments an earlier stage's (``fold_over``,
         ``add_factor``); laid out by ``fraction`` when None.
     seeds : tuple[int, ...]
-        The replicates of every run; none without ``seeded``.
+        The replicates of every treatment; none without ``seeded``.
     reference_seeds : tuple[int, ...]
         The replicates of the reference, ``seeds`` when empty.
     seeded : Callable | None
@@ -178,7 +178,7 @@ class Stage:
     responses : tuple[Response, ...]
         The responses described; every metric the scorer returns when empty.
     anchors : tuple[Pipeline, ...]
-        Earlier runs the stage fits again. Registering the stage retracts their
+        Earlier treatments the stage fits again. Registering the stage retracts their
         fits, so its run refits them, and each must reproduce its earlier
         predictions byte for byte before the stage is read.
     persistence : float
@@ -197,7 +197,7 @@ class Stage:
     spread: float
     effects: tuple[float, ...]
     rule: Rule = Rule()
-    runs: int | None = None
+    size: int | None = None
     design: Design | None = None
     seeds: tuple[int, ...] = ()
     reference_seeds: tuple[int, ...] = ()
@@ -212,12 +212,12 @@ class Stage:
         """The design: the one given, or a fraction of the factors."""
         if self.design is not None:
             return self.design
-        return fraction([f.column for f in self.factors], self.runs)
+        return fraction([f.column for f in self.factors], self.size)
 
     @property
-    def combinations(self) -> list[Pipeline]:
+    def treatments(self) -> list[Pipeline]:
         """One pipeline per row of the design's levels, before seeding."""
-        return [self.combination(row) for row in self.layout.levels.tolist()]
+        return [self.treatment(row) for row in self.layout.levels.tolist()]
 
     @property
     def replicates(self) -> list[dict[int, Pipeline]]:
@@ -226,7 +226,7 @@ class Stage:
         """
         layout = self.layout
         out = []
-        for i, pipeline in enumerate(self.combinations):
+        for i, pipeline in enumerate(self.treatments):
             seeds = self.seeds
             if i == layout.reference and self.reference_seeds:
                 seeds = self.reference_seeds
@@ -235,14 +235,14 @@ class Stage:
 
     @property
     def pipelines(self) -> list[Pipeline]:
-        """Every pipeline of the stage, each id once: the runs, then the anchors.
+        """Every pipeline of the stage, each id once: the treatments, then the anchors.
         A study module hands this to ``lab run`` as its ``pipelines``.
         """
         listed = [p for row in self.replicates for p in row.values()]
         listed += list(self.anchors)
         return list({p.id: p for p in listed}.values())
 
-    def combination(self, levels: Sequence[int]) -> Pipeline:
+    def treatment(self, levels: Sequence[int]) -> Pipeline:
         """The reference moved to the given level index of each factor."""
         moved = [
             (factor, int(level))
@@ -260,10 +260,10 @@ class Stage:
         return merge(self.reference, *variants, name=f"{base}[{label}]")
 
     def nominated(self, chosen: dict[str, int]) -> dict[int, Pipeline]:
-        """The nominated combination's pipelines by seed, to fit when the design
+        """The nominated treatment's pipelines by seed, to fit when the design
         did not run it.
         """
-        pipeline = self.combination([chosen[f.name] for f in self.factors])
+        pipeline = self.treatment([chosen[f.name] for f in self.factors])
         return self._seeded(pipeline, self.seeds)
 
     def _seeded(
@@ -304,7 +304,7 @@ class Anchor:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Fitted:
-    """The nominated combination as fitted, against the reference.
+    """The nominated treatment as fitted, against the reference.
 
     Attributes
     ----------
@@ -332,11 +332,11 @@ class Forward:
     days : tuple[int, ...]
         Their scored days.
     gain : Effect
-        The nominated combination less the reference in each of those windows,
+        The nominated treatment less the reference in each of those windows,
         signed so that positive is better; its standard error is not a number with
         one window.
     before : float
-        The same gain over the windows the read used, where the combination was
+        The same gain over the windows the read used, where the treatment was
         chosen.
     """
 
@@ -396,7 +396,7 @@ class StageRead:
     name : str
         The stage's name.
     evaluation : str
-        The evaluation id the runs were scored under.
+        The evaluation id the treatments were scored under.
     deciding : str
         The metric that decided.
     labels : tuple[str, ...]
@@ -417,15 +417,15 @@ class StageRead:
         The nominations expected from those reads with nothing true: the sum of
         ``1 - bar`` over them.
     copies : tuple[str, ...]
-        Combinations whose seeds predict identically: the seed reaches nothing
-        random in them, so their replicates are one run counted several times.
+        Treatments whose seeds predict identically: the seed reaches nothing
+        random in them, so their replicates are one treatment counted several times.
     seed_sd : float | None
-        The standard deviation between seeds of one combination in one window,
+        The standard deviation between seeds of one treatment in one window,
         pooled; None without replicates.
     levels : dict[str, str]
-        The nominated combination's absolute level per factor.
-    combination : str
-        The nominated combination's pipeline id, before seeding.
+        The nominated treatment's absolute level per factor.
+    treatment : str
+        The nominated treatment's pipeline id, before seeding.
     at : float | None
         When the read was recorded.
     """
@@ -445,7 +445,7 @@ class StageRead:
     copies: tuple[str, ...]
     seed_sd: float | None
     levels: dict[str, str]
-    combination: str
+    treatment: str
     at: float | None = None
 
 
@@ -453,9 +453,9 @@ class StageRead:
 
 
 def register(ledger: Ledger, stage: Stage) -> str:
-    """Record a stage before any of its runs is scored.
+    """Record a stage before any of its treatments is scored.
 
-    The event holds the question, the design with its aliases, every run's
+    The event holds the question, the design with its aliases, every treatment's
     pipelines, the anchors with the scores they have now (their fits are retracted,
     so the stage's run fits them again), the deciding response, the
     rule and the power statement: the chance the read nominates at each effect size
@@ -480,10 +480,10 @@ def register(ledger: Ledger, stage: Stage) -> str:
     ------
     Refused
         When a factor is neither numeric nor categorical, a variant changes
-        nothing, the design's factors are not the stage's, a new run already has a
+        nothing, the design's factors are not the stage's, a new treatment already has a
         score under the evaluation, the backbone has an earlier stage and no anchor
         is named, an anchor has no score, the name is taken on the backbone by a
-        stage with other runs, another rule or another deciding response, the
+        stage with other treatments, another rule or another deciding response, the
         deciding metric is not one the scorer declares, or the windows cannot serve
         the rule.
     """
@@ -509,8 +509,8 @@ def register(ledger: Ledger, stage: Stage) -> str:
     known = {
         pipeline
         for event in earlier
-        for run in event["payload"]["runs"]
-        for pipeline in run["seeds"].values()
+        for treatment in event["payload"]["treatments"]
+        for pipeline in treatment["seeds"].values()
     }
     reference = set(p.id for p in replicates[layout.reference].values())
     scored = _scores(ledger, evaluation.id, [p.id for p in stage.pipelines])
@@ -524,24 +524,26 @@ def register(ledger: Ledger, stage: Stage) -> str:
     seen = [p.name or p.id for p in fresh if p.id in scored]
     if seen:
         raise Refused(
-            f"stage {stage.name}: runs {seen} already have scores under evaluation "
-            f"{evaluation.id}. A stage is registered before its runs are scored; "
-            "runs an earlier stage registered are carried, and these are in none"
+            f"stage {stage.name}: treatments {seen} already have scores under "
+            "evaluation "
+            f"{evaluation.id}. A stage is registered before its treatments are scored; "
+            "treatments an earlier stage registered are carried, and these are in none"
         )
     if earlier and not stage.anchors:
         raise Refused(
             f"stage {stage.name}: the backbone has {len(earlier)} earlier stages "
-            "and this one names no anchors. List a few earlier runs as anchors, so "
+            "and this one names no anchors. List a few earlier treatments as anchors, "
+            "so "
             "the read can check that they still reproduce"
         )
     unscored = [p.name or p.id for p in stage.anchors if p.id not in held]
     if unscored:
         raise Refused(
             f"stage {stage.name}: anchors {unscored} have no score under this "
-            "backbone's evaluations; an anchor is a run an earlier stage scored"
+            "backbone's evaluations; an anchor is a treatment an earlier stage scored"
         )
     aliases = layout.aliases()
-    combinations = stage.combinations
+    treatments = stage.treatments
     levels = layout.levels.tolist()
     payload = {
         "name": stage.name,
@@ -560,10 +562,10 @@ def register(ledger: Ledger, stage: Stage) -> str:
             "mains": {k: list(v) for k, v in aliases.mains.items()},
             "pairs": [list(group) for group in aliases.pairs],
         },
-        "runs": [
+        "treatments": [
             {
                 "row": i,
-                "name": combinations[i].name,
+                "name": treatments[i].name,
                 "levels": dict(zip(layout.factors, levels[i], strict=True)),
                 "said": {
                     f.name: _said(stage.reference, f, f.variant(code))
@@ -605,13 +607,13 @@ def register(ledger: Ledger, stage: Stage) -> str:
 
 def registration(ledger: Ledger, stage: Stage) -> dict[str, Any]:
     """A registered stage as its event holds it: the question, the factors with
-    their absolute levels, the design with its aliases, the runs, the anchors, the
+    their absolute levels, the design with its aliases, the treatments, the anchors, the
     rule, the windows and the power statement.
 
     Raises
     ------
     Refused
-        When the stage is not registered, or declares other runs, another rule or
+        When the stage is not registered, or declares other treatments, another rule or
         another deciding response than it registered.
     """
     return _registered(ledger, stage)["payload"]
@@ -662,7 +664,7 @@ def anchors(ledger: Ledger, stage: Stage) -> tuple[Anchor, ...]:
 def read(ledger: Ledger, stage: Stage) -> StageRead:
     """Read a registered stage once, by its registered rule.
 
-    Each run's response in each window is the mean over its seeds. The deciding
+    Each treatment's response in each window is the mean over its seeds. The deciding
     response is read by ``ml_lab.reads.read``; every response is read into the
     grid. The read is recorded with the count of reads the backbone's days have
     had.
@@ -683,8 +685,8 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
     ------
     Refused
         When the stage is not registered or was changed since, was read before
-        (``recorded`` returns that read), a run has no score, the runs' scores do
-        not share the registered windows, or an anchor has not reproduced.
+        (``recorded`` returns that read), a treatment has no score, the treatments'
+        scores do not share the registered windows, or an anchor has not reproduced.
     """
     event = _registered(ledger, stage)
     payload = event["payload"]
@@ -704,20 +706,20 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         said = "; ".join(f"{a.name or a.pipeline} {a.state} {a.detail}" for a in failed)
         raise Refused(
             f"stage {stage.name}: anchors do not reproduce ({said.strip()}). The "
-            "stage's runs count only once the earlier runs come back exactly: lab "
-            "run the stage's pipelines to refit one not refitted, and for one that "
+            "stage's treatments count only once the earlier ones come back exactly: "
+            "lab run the stage's pipelines to refit one not refitted, and for one that "
             "differs find what changed in the code, the data or the environment"
         )
-    rows = [list(run["seeds"].values()) for run in payload["runs"]]
+    rows = [list(treatment["seeds"].values()) for treatment in payload["treatments"]]
     scored = _scores(ledger, evaluation, [p for row in rows for p in row])
     missing = [
-        run["name"] or run["seeds"]
-        for run, row in zip(payload["runs"], rows, strict=True)
+        treatment["name"] or treatment["seeds"]
+        for treatment, row in zip(payload["treatments"], rows, strict=True)
         if any(p not in scored for p in row)
     ]
     if missing:
         raise Refused(
-            f"stage {stage.name}: runs {missing} have no score under evaluation "
+            f"stage {stage.name}: treatments {missing} have no score under evaluation "
             f"{evaluation}; lab run the stage's pipelines first"
         )
     labels = tuple(w["label"] for w in payload["windows"])
@@ -745,7 +747,7 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         )
     earlier = _reads(ledger, backbone)
     bars = [e["payload"]["bar"] for e in earlier] + [stage.rule.bar]
-    combination = stage.combination([result.chosen[f.name] for f in stage.factors])
+    treatment = stage.treatment([result.chosen[f.name] for f in stage.factors])
     out = StageRead(
         stage=event["id"],
         name=stage.name,
@@ -759,13 +761,13 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         anchors=checks,
         looks=len(bars),
         false_expected=float(sum(1 - bar for bar in bars)),
-        copies=_copies(ledger, scored, payload["runs"]),
+        copies=_copies(ledger, scored, payload["treatments"]),
         seed_sd=_seed_sd(tables[stage.deciding]),
         levels={
             f.name: _said(stage.reference, f, f.variant(result.chosen[f.name]))
             for f in stage.factors
         },
-        combination=combination.id,
+        treatment=treatment.id,
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, stage.rule))
     return recorded(ledger, stage) or out
@@ -790,12 +792,12 @@ def recorded(ledger: Ledger, stage: Stage) -> StageRead | None:
 
 
 def fitted(ledger: Ledger, stage: Stage) -> Fitted | None:
-    """The nominated combination's own result against the reference's, window by
+    """The nominated treatment's own result against the reference's, window by
     window, once both are scored; None before the read, before the fit, and when
     no factor moved.
 
     The effects add up to a gain that reads high, since the moves were chosen for
-    their effects. The combination as fitted is the number to report.
+    their effects. The treatment as fitted is the number to report.
 
     Raises
     ------
@@ -808,14 +810,14 @@ def fitted(ledger: Ledger, stage: Stage) -> Fitted | None:
     gap = _gain(ledger, stage, result, result.evaluation, result.labels)
     if gap is None:
         return None
-    return Fitted(_weighted("combination", gap, result.days), result.read.predicted)
+    return Fitted(_weighted("treatment", gap, result.days), result.read.predicted)
 
 
 def forward(ledger: Ledger, stage: Stage) -> Forward | None:
-    """The nominated combination on the windows that came after its read.
+    """The nominated treatment on the windows that came after its read.
 
     Rows appended to the dataset add windows no read has seen. Once the reference
-    and the nominated combination are scored on the longer dataset, which fits only
+    and the nominated treatment are scored on the longer dataset, which fits only
     the new windows, their difference there is the forward test of the nomination.
     The first call that finds new windows records them.
 
@@ -856,7 +858,7 @@ def forward(ledger: Ledger, stage: Stage) -> Forward | None:
         evaluation.id,
         tuple(labels[i] for i in new),
         tuple(int(days[i]) for i in new),
-        _weighted("combination", gap[new], [days[i] for i in new]),
+        _weighted("treatment", gap[new], [days[i] for i in new]),
         before,
     )
     event = _registered(ledger, stage)
@@ -1001,13 +1003,16 @@ def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
     event = _registered(ledger, stage)
     if recorded(ledger, stage) is None:
         raise Refused(
-            f"stage {stage.name} was not read; its runs are described after the "
+            f"stage {stage.name} was not read; its treatments are described after the "
             "read, by the rule it registered"
         )
-    runs = event["payload"]["runs"]
-    held = [p for run in runs for p in run["seeds"].values()]
+    treatments = event["payload"]["treatments"]
+    held = [p for treatment in treatments for p in treatment["seeds"].values()]
     scored = _scores(ledger, event["payload"]["evaluation"], held)
-    return [{int(seed): scored[p] for seed, p in run["seeds"].items()} for run in runs]
+    return [
+        {int(seed): scored[p] for seed, p in treatment["seeds"].items()}
+        for treatment in treatments
+    ]
 
 
 def settle(
@@ -1073,16 +1078,16 @@ def seed_spread(seed_sd: float, stage: Stage) -> float:
     floor for ``Stage.spread`` when no earlier stage has measured it.
 
     A numeric factor's effect is half the difference of two means of half the
-    factorial runs each. Effects also vary between windows for real, which this
+    factorial treatments each. Effects also vary between windows for real, which this
     leaves out, so the power it buys is an upper bound.
 
     Parameters
     ----------
     seed_sd : float
-        The standard deviation between seeds of one run in one window, as
+        The standard deviation between seeds of one treatment in one window, as
         ``StageRead.seed_sd`` reports or as replicates of the reference show.
     stage : Stage
-        The stage about to be registered, for its runs and seeds.
+        The stage about to be registered, for its treatments and seeds.
 
     Returns
     -------
@@ -1090,9 +1095,9 @@ def seed_spread(seed_sd: float, stage: Stage) -> float:
         The floor, for the factor kind with the larger one.
     """
     layout = stage.layout
-    runs = len(layout.signs)
+    treatments = len(layout.signs)
     seeds = max(len(stage.seeds), 1) if stage.seeded else 1
-    numeric = seed_sd / np.sqrt(runs * seeds)
+    numeric = seed_sd / np.sqrt(treatments * seeds)
     least = min(
         (
             int((layout.factorial[:, j] == code).sum())
@@ -1300,7 +1305,7 @@ def _registered(ledger: Ledger, stage: Stage) -> dict[str, Any]:
     if not found:
         raise Refused(
             f"stage {stage.name} is not registered on evaluation {backbone}; "
-            "register it before its runs are scored"
+            "register it before its treatments are scored"
         )
     event = found[-1]
     held, now = _committed(event["payload"]), _declared(stage)
@@ -1324,7 +1329,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
         "reference": stage.reference.id,
         "factors": [_factor_payload(stage.reference, f) for f in stage.factors],
         "design": [layout.levels.tolist(), layout.reference],
-        "runs": [
+        "treatments": [
             {str(seed): p.id for seed, p in row.items()} for row in stage.replicates
         ],
         "anchors": [p.id for p in stage.anchors],
@@ -1350,7 +1355,7 @@ def _committed(payload: dict[str, Any]) -> dict[str, Any]:
         "reference": payload["reference"],
         "factors": payload["factors"],
         "design": [payload["design"]["levels"], payload["design"]["reference"]],
-        "runs": [run["seeds"] for run in payload["runs"]],
+        "treatments": [treatment["seeds"] for treatment in payload["treatments"]],
         "anchors": [anchor["pipeline"] for anchor in payload["anchors"]],
         "deciding response": payload["deciding"],
         "responses": payload["responses"],
@@ -1425,8 +1430,8 @@ def _table(
     labels: Sequence[str],
     name: str,
 ) -> np.ndarray:
-    """A metric per run, seed and window: ``(runs, seeds, windows)``, NaN where a
-    run has fewer seeds than the most.
+    """A metric per treatment, seed and window: ``(treatments, seeds, windows)``, NaN
+    where a treatment has fewer seeds than the most.
     """
     width = max(len(row) for row in rows)
     out = np.full((len(rows), width, len(labels)), np.nan)
@@ -1435,7 +1440,7 @@ def _table(
             folds = scored[pipeline]["payload"]["folds"]
             if [f["label"] for f in folds] != list(labels):
                 raise Refused(
-                    f"stage {name}: a run's score has windows "
+                    f"stage {name}: a treatment's score has windows "
                     f"{[f['label'] for f in folds]}, the stage registered "
                     f"{list(labels)}"
                 )
@@ -1450,7 +1455,7 @@ def _gain(
     evaluation: str,
     labels: Sequence[str],
 ) -> np.ndarray | None:
-    """The nominated combination's deciding response less the reference's in each
+    """The nominated treatment's deciding response less the reference's in each
     window of an evaluation, signed so that positive is better; None while either
     has a seed without a score there.
     """
@@ -1527,12 +1532,12 @@ def _step(factor: dict[str, Any]) -> float | None:
 
 
 def _seed_mean(table: np.ndarray) -> np.ndarray:
-    """A run's response per window as the mean over the seeds it has."""
+    """A treatment's response per window as the mean over the seeds it has."""
     return np.nanmean(table, axis=1)
 
 
 def _seed_sd(table: np.ndarray) -> float | None:
-    """The pooled standard deviation between seeds of one run in one window."""
+    """The pooled standard deviation between seeds of one treatment in one window."""
     values = table
     counts = (~np.isnan(values)).sum(axis=1)
     if (counts < 2).all():
@@ -1543,12 +1548,12 @@ def _seed_sd(table: np.ndarray) -> float | None:
 
 
 def _copies(
-    ledger: Ledger, scored: dict[str, dict[str, Any]], runs: list[dict[str, Any]]
+    ledger: Ledger, scored: dict[str, dict[str, Any]], treatments: list[dict[str, Any]]
 ) -> tuple[str, ...]:
-    """The runs whose seeds all predict the same bytes in every fold."""
+    """The treatments whose seeds all predict the same bytes in every fold."""
     out = []
-    for run in runs:
-        pipelines = list(run["seeds"].values())
+    for treatment in treatments:
+        pipelines = list(treatment["seeds"].values())
         if len(pipelines) < 2:
             continue
         blobs = {
@@ -1559,7 +1564,7 @@ def _copies(
             for p in pipelines
         }
         if len(blobs) == 1:
-            out.append(run["name"] or pipelines[0])
+            out.append(treatment["name"] or pipelines[0])
     return tuple(out)
 
 
@@ -1609,7 +1614,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "copies": list(result.copies),
         "seed_sd": result.seed_sd,
         "levels": result.levels,
-        "combination": result.combination,
+        "treatment": result.treatment,
     }
 
 
@@ -1659,7 +1664,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         copies=tuple(body["copies"]),
         seed_sd=body["seed_sd"],
         levels=body["levels"],
-        combination=body["combination"],
+        treatment=body["treatment"],
         at=event["at"],
     )
 
