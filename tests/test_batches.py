@@ -254,6 +254,25 @@ def test_a_changed_batch_is_not_read_under_the_registered_name(screen):
         batches.recorded(ledger, dataclasses.replace(batch, seeds=(1, 2, 3)))
 
 
+@pytest.mark.parametrize(
+    ("fields", "part"),
+    [
+        ({"responses": (Response("money", fixed=True),)}, "responses"),
+        ({"spread": 0.05}, "power inputs"),
+        ({"effects": (0.02,)}, "power inputs"),
+        ({"question": "another question"}, "question"),
+        ({"rule": Rule(bar=0.9)}, "rule"),
+    ],
+)
+def test_every_part_a_read_takes_from_a_batch_is_held_to_its_registration(
+    screen, fields, part
+):
+    ledger, batch, _ = screen
+
+    with pytest.raises(Refused, match=f"declares other {part} than it registered"):
+        batches.recorded(ledger, dataclasses.replace(batch, **fields))
+
+
 # A second batch on the same days ====================================================
 
 

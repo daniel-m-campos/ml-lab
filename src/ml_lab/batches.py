@@ -1274,20 +1274,65 @@ def _registered(ledger: Ledger, batch: Batch) -> dict[str, Any]:
             "register it before its runs are scored"
         )
     event = found[-1]
-    held = event["payload"]
-    now = [{str(seed): p.id for seed, p in row.items()} for row in batch.replicates]
-    same = (
-        [run["seeds"] for run in held["runs"]] == now
-        and held["rule"] == dataclasses.asdict(batch.rule)
-        and held["deciding"] == batch.deciding
-    )
-    if not same:
+    held, now = _committed(event["payload"]), _declared(batch)
+    changed = [part for part in now if held[part] != now[part]]
+    if changed:
         raise Refused(
-            f"batch {batch.name} declares other runs, another rule or another "
-            "deciding response than it registered. A registered batch does not "
-            "change; register the new one under a new name"
+            f"batch {batch.name} declares other {', '.join(changed)} than it "
+            "registered. A registered batch does not change; register the new one "
+            "under a new name"
         )
     return event
+
+
+def _declared(batch: Batch) -> dict[str, Any]:
+    """What a batch commits to at registration, by part, from its declaration
+    alone: the parts a read, a report or a power statement takes from the batch.
+    """
+    layout = batch.layout
+    return {
+        "question": batch.question,
+        "reference": batch.reference.id,
+        "factors": [_factor_payload(batch.reference, f) for f in batch.factors],
+        "design": [layout.levels.tolist(), layout.reference],
+        "runs": [
+            {str(seed): p.id for seed, p in row.items()} for row in batch.replicates
+        ],
+        "anchors": [p.id for p in batch.anchors],
+        "deciding response": batch.deciding,
+        "responses": [dataclasses.asdict(r) for r in batch.responses],
+        "rule": dataclasses.asdict(batch.rule),
+        "power inputs": [
+            float(batch.spread),
+            float(batch.persistence),
+            int(batch.real),
+            [float(e) for e in batch.effects],
+        ],
+    }
+
+
+def _committed(payload: dict[str, Any]) -> dict[str, Any]:
+    """The same parts as ``_declared``, from a registration's payload. The power
+    table's first row is the case with nothing true, which no batch declares.
+    """
+    power = payload["power"]
+    return {
+        "question": payload["question"],
+        "reference": payload["reference"],
+        "factors": payload["factors"],
+        "design": [payload["design"]["levels"], payload["design"]["reference"]],
+        "runs": [run["seeds"] for run in payload["runs"]],
+        "anchors": [anchor["pipeline"] for anchor in payload["anchors"]],
+        "deciding response": payload["deciding"],
+        "responses": payload["responses"],
+        "rule": payload["rule"],
+        "power inputs": [
+            float(power["spread"]),
+            float(power["persistence"]),
+            int(power["real"]),
+            [float(row["effect"]) for row in power["table"][1:]],
+        ],
+    }
 
 
 def _scores(
