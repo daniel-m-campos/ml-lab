@@ -94,7 +94,7 @@ def canonical(obj: Any, defaults: bool = False) -> Any:
             and not (not defaults and sourced and _at_default(f, getattr(obj, f.name)))
         }
         kind = f"{type(obj).__module__}:{type(obj).__qualname__}"
-        return {"__type__": kind, **fields}
+        return {"__type__": getattr(type(obj), "__declared_as__", kind), **fields}
     if isinstance(obj, dict):
         keys = {
             k if isinstance(k, str) else json.dumps([type(k).__name__, canonical(k)]): v

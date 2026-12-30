@@ -402,7 +402,7 @@ def stratified_order(y: np.ndarray, seed: int = 0) -> np.ndarray:
     """A row permutation that shuffles each class and interleaves the classes in
     proportion, so every contiguous block of the reordered rows holds each class in
     its share: rows sort by rank within their class over the class size, ties by
-    class. Reorder the rows before ``record`` and a ``BlockedKFold`` is stratified.
+    class. Reorder the rows before ``record`` and a ``ContiguousKFold`` is stratified.
     """
     classes = np.unique(y, return_inverse=True)[1]
     shuffled = np.random.default_rng(seed).permutation(len(classes))

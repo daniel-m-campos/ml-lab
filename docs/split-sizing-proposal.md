@@ -5,7 +5,7 @@ Status: draft for review. Request 1's library function and its tests are built i
 | request | built | proposed only |
 |---|---|---|
 | 1. Pre-step | `src/ml_lab/sizing.py`, `tests/test_sizing.py`, `tests/drifting.py` | the `lab prestep` verb |
-| 2. Time order | | skill text, a timestamp purge on `BlockedKFold`, a guard on the later side of a block |
+| 2. Time order | | skill text, a timestamp purge on `ContiguousKFold`, a guard on the later side of a block |
 | 3. Power at the plan note | the formula, checked by simulation | `lab note --tag plan --val <module>` |
 | 4. Risk-adjusted bar, guards | | `Bar`, `Guard`, `confirm` |
 
@@ -80,7 +80,7 @@ The module adds about 27 seconds to the suite.
 
 ## 2. Time-ordered data
 
-**Code.** Add `embargo_timestamps: int = 0` to `BlockedKFold`, applied on both sides of the block. It has only `embargo_rows` today, which is wrong when dates hold different numbers of rows. A field at its default is left out of an id, so existing evaluations keep theirs. `refuse_unrevealed` gains the check in decision 2.
+**Code.** Add `embargo_timestamps: int = 0` to `ContiguousKFold`, applied on both sides of the block. It has only `embargo_rows` today, which is wrong when dates hold different numbers of rows. A field at its default is left out of an id, so existing evaluations keep theirs. `refuse_unrevealed` gains the check in decision 2.
 
 **Skill text**, a new section ahead of "Before the first model":
 
@@ -117,7 +117,7 @@ Without `--val` the note can still print a rougher figure from the ledger alone:
 
 ## 4. Risk-adjusted bars and guards
 
-Part of this exists. `paired_metric(..., metrics=<mean over deviation>, block_rows=5)` already runs a paired block bootstrap on any metric. What is missing is a bar recorded before the read, guards, and an honest interval on a short range.
+Part of this exists. `paired_metric(..., metrics=<mean over deviation>, chunk_rows=5)` already runs a paired block bootstrap on any metric. What is missing is a bar recorded before the read, guards, and an honest interval on a short range.
 
 ```python
 bar = Bar(
