@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -480,9 +481,15 @@ class HeldBack:
     se : float
         Its standard error by a paired bootstrap over the rows, given the fits.
     low, high : float
-        The 95% interval by that bootstrap.
+        The interval by that bootstrap, at ``1 - alpha``.
     before : float
         The gain on the folds the read used, where the treatment was chosen.
+    checks : int
+        How many nominations the dataset's held-back rows have checked, this one
+        included.
+    alpha : float
+        ``0.05 / checks``: the checks of one range share one error rate, so a
+        later check is read at a stricter level than the first.
     """
 
     evaluation: str
@@ -493,6 +500,8 @@ class HeldBack:
     low: float
     high: float
     before: float
+    checks: int = 1
+    alpha: float = 0.05
 
 
 @dataclasses.dataclass(frozen=True)
@@ -639,6 +648,8 @@ SPLITS = 200
 """The most ways the reference's seeds are split in two by ``same_recipe``."""
 """The fold counts a stage without a clock is shown its power at."""
 HELD_BACK = "held-back"
+TAIL_DRAWS = 25
+"""The resamples a held-back check keeps in each tail of its interval, at least."""
 PESSIMISTIC = 0.3
 """The persistence and the correlation a stage's second power table takes when the
 first assumed them to be zero.
@@ -1312,6 +1323,12 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
     if any(p.id not in scored for pair in pairs for p in pair):
         return None
     sign = -1.0 if evaluation.scorer.directions.get(stage.deciding) == "min" else 1.0
+    checks = 1 + sum(
+        e["payload"]["kind"] == HELD_BACK
+        and e["payload"]["dataset"] == evaluation.dataset_id
+        for e in ledger.events(type=Event.READ)
+    )
+    alpha = analytics.ALPHA / checks
     found = [
         analytics._paired_metric(
             ledger,
@@ -1319,6 +1336,8 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
             scored[theirs.id]["id"],
             evaluation.scorer.metrics,
             stage.deciding,
+            resamples=max(analytics.RESAMPLES, math.ceil(TAIL_DRAWS * 2 / alpha)),
+            alpha=alpha,
         )
         for ours, theirs in pairs
     ]
@@ -1337,6 +1356,8 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
         low=edges[0],
         high=edges[1],
         before=float("nan") if own is None else own.gain.mean,
+        checks=checks,
+        alpha=alpha,
     )
     event = _registered(ledger, stage)
     ledger.append(
@@ -1346,6 +1367,7 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
         {
             "kind": HELD_BACK,
             "stage": event["id"],
+            "dataset": evaluation.dataset_id,
             "name": stage.name,
             "deciding": stage.deciding,
             "outcome": result.read.outcome,

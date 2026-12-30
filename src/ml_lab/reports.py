@@ -265,8 +265,8 @@ def _held_back(report: Report) -> _Section:
     text = [
         f"The dataset holds {held.rows} scoring units back from every fold. On "
         f"them the nominated treatment gains {_n(held.gain)} over the reference "
-        f"(95% interval {_n(held.low)} to {_n(held.high)}, standard error "
-        f"{_n(held.se)}), over {held.seeds} pairs of seeds.",
+        f"({1 - held.alpha:.4g} interval {_n(held.low)} to {_n(held.high)}, standard "
+        f"error {_n(held.se)}), over {held.seeds} pairs of seeds.",
         f"Where the treatment was chosen, the gain was {_n(held.before)}. Only the "
         "held-back units test it, and they were scored once.",
         "The interval resamples the held-back units with the fitted models fixed: "
@@ -276,6 +276,12 @@ def _held_back(report: Report) -> _Section:
         if clear
         else "The interval includes zero, so the held-back units do not confirm it.",
     ]
+    if held.checks > 1:
+        text.append(
+            f"This is check {held.checks} of these units. The checks of one range "
+            f"share an error rate of 5%, so this interval is read at "
+            f"{held.alpha:.4g}."
+        )
     return _Section("The held-back rows", text)
 
 
