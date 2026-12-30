@@ -41,7 +41,7 @@ from ml_lab.dataset import lineage, load, resolve
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
-from ml_lab.reads import Components, Effect, Grid, Power, Read, Rule
+from ml_lab.reads import PERSISTENT, Components, Effect, Grid, Power, Read, Rule
 from ml_lab.terms import MAIN
 
 
@@ -251,12 +251,14 @@ class Stage:
         The factors varied.
     deciding : str
         The one metric that decides; every other response is description.
-    spread : float
-        The standard deviation of a factor's effect across windows, measured
-        before the run: ``Read.spread`` of an earlier stage, or
-        ``seed_spread`` from replicates of the reference, which is a floor.
     effects : tuple[float, ...]
         The true effect sizes the power statement is made for.
+    spread : float | None
+        The standard deviation of a factor's effect across windows that the power
+        statement assumes. None carries it from the last read on these windows:
+        that read's components, at this stage's seeds and design. A study's first
+        stage names it, from ``seed_spread`` of the reference's replicates, which
+        is a floor, or from a guess.
     rule : Rule
         The rule of the read.
     size : int | None
@@ -276,9 +278,13 @@ class Stage:
         Earlier treatments the stage fits again. Registering the stage retracts their
         fits, so its run refits them, and each must reproduce its earlier
         predictions byte for byte before the stage is read.
-    persistence : float
+    persistence : float | None
         The correlation of an effect between adjacent windows the power statement
-        assumes: ``Read.persistence`` of an earlier stage.
+        assumes. None carries it from the last read on these windows, and is zero
+        for a study's first stage.
+    correlation : float | None
+        The correlation between two factors' effects across windows the power
+        statement assumes, carried or zero in the same way.
     real : int
         How many factors the power statement gives a true effect.
     terms : str
@@ -294,8 +300,8 @@ class Stage:
     reference: Pipeline
     factors: tuple[Factor, ...]
     deciding: str
-    spread: float
     effects: tuple[float, ...]
+    spread: float | None = None
     rule: Rule = Rule()
     size: int | None = None
     design: Design | None = None
@@ -304,9 +310,10 @@ class Stage:
     seeded: Callable[[Pipeline, int], Pipeline] | None = None
     responses: tuple[Response, ...] = ()
     anchors: tuple[Pipeline, ...] = ()
-    persistence: float = 0.0
+    persistence: float | None = None
     real: int = 1
     terms: str = MAIN
+    correlation: float | None = None
 
     @property
     def layout(self) -> Design:
@@ -558,6 +565,12 @@ class StageRead:
     components: Components | None = None
 
 
+PESSIMISTIC = 0.3
+"""The persistence and the correlation a stage's second power table takes when the
+first assumed them to be zero.
+"""
+
+
 # Public Functions ===================================================================
 
 
@@ -603,18 +616,29 @@ def register(ledger: Ledger, stage: Stage) -> str:
         return _registered(ledger, stage)["id"]
     layout = stage.layout
     labels, days = _windows(ledger, evaluation)
-    table = reads.power(
-        [f.column for f in stage.factors],
-        len(days),
-        stage.spread,
-        stage.effects,
-        stage.rule,
-        real=stage.real,
-        persistence=stage.persistence,
-        days=days,
-        design=layout,
-        terms=stage.terms,
-    )
+    taken = _power_inputs(ledger, backbone, stage)
+    rule = dataclasses.replace(stage.rule, together=taken["together"])
+
+    def table(persistence: float, correlation: float) -> list[dict[str, Any]]:
+        rows = reads.power(
+            [f.column for f in stage.factors],
+            len(days),
+            taken["spread"],
+            stage.effects,
+            rule,
+            real=stage.real,
+            persistence=persistence,
+            days=days,
+            design=layout,
+            terms=stage.terms,
+            correlation=correlation,
+        )
+        return [dataclasses.asdict(row) for row in rows]
+
+    worse = {
+        name: max(taken[name], PESSIMISTIC) if name in taken["assumed"] else taken[name]
+        for name in ("persistence", "correlation")
+    }
     replicates = stage.replicates
     earlier = _stages(ledger, backbone)
     known = {
@@ -663,7 +687,8 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "reference": stage.reference.id,
         "deciding": stage.deciding,
         "responses": [dataclasses.asdict(r) for r in stage.responses],
-        "rule": dataclasses.asdict(stage.rule),
+        "rule": dataclasses.asdict(rule),
+        "asked": _asked(stage),
         "terms": stage.terms,
         "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": {
@@ -697,10 +722,18 @@ def register(ledger: Ledger, stage: Stage) -> str:
             for label, n in zip(labels, days, strict=True)
         ],
         "power": {
-            "spread": stage.spread,
-            "persistence": stage.persistence,
+            "spread": taken["spread"],
+            "persistence": taken["persistence"],
+            "correlation": taken["correlation"],
             "real": stage.real,
-            "table": [dataclasses.asdict(row) for row in table],
+            "carried": taken["carried"],
+            "assumed": list(taken["assumed"]),
+            "table": table(taken["persistence"], taken["correlation"]),
+            "pessimistic": (
+                worse | {"table": table(worse["persistence"], worse["correlation"])}
+                if taken["assumed"]
+                else None
+            ),
         },
     }
     stage_id = identity.content_hash({"stage": payload})
@@ -840,26 +873,27 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
     tables = {m: _table(scored, rows, m, labels, stage.name) for m in metrics}
     directions = stage.evaluation.scorer.directions
     layout = stage.layout
+    rule = Rule(**payload["rule"])
     result = reads.read(
         layout,
         _seed_mean(tables[stage.deciding]),
         days,
-        stage.rule,
+        rule,
         directions.get(stage.deciding, "max"),
         stage.terms,
     )
     fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
     free = {m: t for m, t in means.items() if m not in fixed}
-    described = reads.grid(layout, free, days, stage.rule, directions)
+    described = reads.grid(layout, free, days, rule, directions)
     if fixed:
         held = {m: t for m, t in means.items() if m in fixed}
-        shown = reads.grid(layout, held, days, stage.rule, directions).effects
+        shown = reads.grid(layout, held, days, rule, directions).effects
         described = dataclasses.replace(
             described, effects={m: (described.effects | shown)[m] for m in means}
         )
     earlier = _reads(ledger, backbone)
-    bars = [e["payload"]["bar"] for e in earlier] + [stage.rule.bar]
+    bars = [e["payload"]["bar"] for e in earlier] + [rule.bar]
     treatment = stage.treatment([result.chosen[f.name] for f in stage.factors])
     out = StageRead(
         stage=event["id"],
@@ -885,7 +919,7 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         treatment=treatment.id,
         components=_components(layout, tables[stage.deciding], stage.terms),
     )
-    ledger.append(Event.READ, backbone, stage.name, _packed(out, stage.rule))
+    ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
 
 
@@ -1304,6 +1338,82 @@ def _refuse_declaration(stage: Stage):
         )
 
 
+def _asked(stage: Stage) -> dict[str, Any]:
+    """What a stage declares of the inputs a registration resolves: None where it
+    leaves the value to the last read on its windows.
+    """
+
+    def number(value: float | None) -> float | None:
+        return None if value is None else float(value)
+
+    return {
+        "spread": number(stage.spread),
+        "persistence": number(stage.persistence),
+        "correlation": number(stage.correlation),
+        "together": stage.rule.together,
+    }
+
+
+def _power_inputs(ledger: Ledger, backbone: str, stage: Stage) -> dict[str, Any]:
+    """The spread, persistence and correlation a stage's power statement takes, and
+    how many adjacent windows flip together: each as declared, else carried from
+    the last read on the backbone, else assumed.
+
+    The carried spread is rebuilt for this stage: an effect's true variance across
+    windows, plus the noise inside a window at this stage's seeds and design.
+    Without components it is the earlier read's spread as measured.
+    """
+    earlier = _reads(ledger, backbone)
+    last = earlier[-1]["payload"] if earlier else None
+    assumed: list[str] = []
+    spread = stage.spread
+    if spread is None and last is None:
+        raise Refused(
+            f"stage {stage.name}: no stage has been read on these windows, so the "
+            "power statement has no spread to carry. Name Stage.spread: "
+            "seed_spread of the reference's replicates is a floor"
+        )
+    if spread is None and last is not None:
+        spread = _carried_spread(last, stage)
+    persistence = stage.persistence
+    if persistence is None:
+        persistence = max(float(last["read"]["persistence"]), 0.0) if last else 0.0
+        assumed += [] if last else ["persistence"]
+    correlation = stage.correlation
+    if correlation is None:
+        held = (last or {}).get("components") or {}
+        known = held.get("correlation")
+        correlation = 0.0 if known is None else min(max(float(known), 0.0), 0.95)
+        assumed += [] if known is not None else ["correlation"]
+    together = stage.rule.together
+    if together is None:
+        together = 2 if persistence > PERSISTENT else 1
+    return {
+        "spread": float(spread or 0.0),
+        "persistence": float(persistence),
+        "correlation": float(correlation),
+        "together": together,
+        "carried": last["name"] if last else None,
+        "assumed": tuple(assumed),
+    }
+
+
+def _carried_spread(last: dict[str, Any], stage: Stage) -> float:
+    """The spread of a main effect across windows that an earlier read's components
+    predict for this stage.
+    """
+    noise = last.get("components")
+    measured = float(last["read"]["spread"])
+    if not noise or noise["within"] is None:
+        return measured
+    seeds = max(len(stage.seeds), 1) if stage.seeded else 1
+    within = noise["within"]
+    if noise["compared"] is not None:
+        within = max(noise["unit"] or 0.0, 0.0) + noise["compared"] / seeds
+    variance = max(noise["average"], 0.0) + within * reads.reach(stage.layout)
+    return float(np.sqrt(variance)) if variance > 0 else measured
+
+
 def _refuse_steps(reference: Pipeline, factor: Factor):
     """Refuse a stepped factor the reference does not sit at the centre of."""
     centre, step = factor.centre, factor.step
@@ -1514,8 +1624,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
         "rule": dataclasses.asdict(stage.rule),
         "terms": stage.terms,
         "power inputs": [
-            float(stage.spread),
-            float(stage.persistence),
+            _asked(stage) | {"together": None},
             int(stage.real),
             [float(e) for e in stage.effects],
         ],
@@ -1536,11 +1645,10 @@ def _committed(payload: dict[str, Any]) -> dict[str, Any]:
         "anchors": [anchor["pipeline"] for anchor in payload["anchors"]],
         "deciding response": payload["deciding"],
         "responses": payload["responses"],
-        "rule": payload["rule"],
+        "rule": payload["rule"] | {"together": payload["asked"]["together"]},
         "terms": payload["terms"],
         "power inputs": [
-            float(power["spread"]),
-            float(power["persistence"]),
+            payload["asked"] | {"together": None},
             int(power["real"]),
             [float(row["effect"]) for row in power["table"][1:]],
         ],

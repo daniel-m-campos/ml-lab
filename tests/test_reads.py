@@ -511,3 +511,17 @@ def test_axial_treatments_separate_the_squared_terms():
         composite(design)
     with pytest.raises(Refused, match="composite adds axial treatments once"):
         composite(fraction(_plain("ab")))
+
+
+def test_power_takes_a_correlation_between_factors():
+    columns = _plain("abcd")
+    rule = Rule(threshold=0.0)
+
+    apart = power(columns, 8, 1.0, (), rule, studies=600)
+    tied = power(columns, 8, 1.0, (), rule, studies=600, correlation=0.6)
+
+    assert Rule().flips == 1 and Rule(together=3).flips == 3
+    assert apart[0].nominates == pytest.approx(0.2, abs=0.05)
+    assert tied[0].nominates == pytest.approx(0.2, abs=0.05)
+    with pytest.raises(Refused, match="a correlation inside \\[0, 1\\)"):
+        power(columns, 8, 1.0, (), rule, correlation=1.0)

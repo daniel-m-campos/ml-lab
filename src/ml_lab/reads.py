@@ -42,6 +42,8 @@ from ml_lab.terms import MAIN, QUADRATIC, Model, model
 NOMINATED = "nominated on all days"
 NOT_NOMINATED = "not nominated"
 POWER_PATTERNS = 512
+PERSISTENT = 0.15
+"""The persistence between adjacent windows past which a stage flips them in pairs."""
 """Sign patterns a simulated study is judged against, to keep ``power`` quick."""
 
 
@@ -64,10 +66,12 @@ class Rule:
         factor moves to its better side, each only past ``threshold``. Without
         one, the better level of every factor is taken and the statistic sums the
         sizes of the effects.
-    together : int
+    together : int | None
         Adjacent windows that share a sign in the null. One assumes a factor's
         effect in a window says nothing about the next; two or three allow for
-        effects that persist, at some cost in power.
+        effects that persist, at some cost in power. None leaves it to the stage:
+        two when the persistence its power statement takes is above
+        ``PERSISTENT``, one otherwise, and one for a read made directly.
     draws : int
         The most sign patterns drawn; every pattern is used when there are fewer.
     seed : int
@@ -77,9 +81,14 @@ class Rule:
     bar: float = 0.8
     threshold: float = 1.0
     incumbent: bool = True
-    together: int = 1
+    together: int | None = None
     draws: int = 4096
     seed: int = 0
+
+    @property
+    def flips(self) -> int:
+        """The adjacent windows that share a sign: ``together``, or one."""
+        return self.together or 1
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -389,6 +398,17 @@ def read(
     )
 
 
+def reach(design: Design) -> float:
+    """How much of the noise inside a block reaches a main effect of a design: the
+    mean over its effects of ``a' inv(X'X) a``. An effect's variance across blocks
+    is its true variance plus ``Components.within`` times this.
+    """
+    fit = model(design, MAIN)
+    compare, _ = _comparisons(design, fit)
+    inverse = fit.solve[:, fit.fitted] @ fit.solve[:, fit.fitted].T
+    return float(np.einsum("ac,cd,ad->a", compare, inverse, compare).mean())
+
+
 def components(design: Design, table: np.ndarray, terms: str = MAIN) -> Components:
     """The variance components of a stage, in closed form.
 
@@ -578,6 +598,7 @@ def power(
     seed: int = 0,
     design: Design | None = None,
     terms: str = MAIN,
+    correlation: float = 0.0,
 ) -> tuple[Power, ...]:
     """How often the whole read nominates, simulated before any run.
 
@@ -618,6 +639,10 @@ def power(
         The terms of the model. Past the main effects, every coefficient is drawn
         with a main effect's spread and no interaction is true, so the table shows
         what the wider choice costs.
+    correlation : float, optional
+        The correlation between two factors' effects across windows:
+        ``Components.correlation`` of an earlier stage. Above zero, a nomination
+        that moves several factors is noisier than its factors taken apart.
 
     Returns
     -------
@@ -632,10 +657,16 @@ def power(
         effects and no design is given.
     """
     columns = tuple(columns)
-    if not 0 < real <= len(columns) or spread <= 0 or not -1 < persistence < 1:
+    if (
+        not 0 < real <= len(columns)
+        or spread <= 0
+        or not -1 < persistence < 1
+        or not 0 <= correlation < 1
+    ):
         raise Refused(
-            f"power needs a positive spread, a persistence inside (-1, 1) and 1 to "
-            f"{len(columns)} real factors; got spread={spread}, "
+            f"power needs a positive spread, a persistence inside (-1, 1), a "
+            f"correlation inside [0, 1) and 1 to {len(columns)} real factors; got "
+            f"correlation={correlation}, spread={spread}, "
             f"persistence={persistence}, real={real}"
         )
     weights = np.ones(windows) if days is None else np.asarray(days, dtype=np.float64)
@@ -658,6 +689,7 @@ def power(
             persistence,
             studies,
             seed,
+            correlation,
         )
     truth = np.zeros(len(moves))
     held = [
@@ -671,7 +703,9 @@ def power(
         truth[held] = size
         hits, kept, passengers = 0, 0, 0
         for _ in range(studies):
-            drawn = _draw(random, columns, len(weights), spread, persistence) + truth
+            drawn = truth + _draw(
+                random, columns, len(weights), spread, persistence, correlation
+            )
             statistics = _statistics(
                 drawn[None] * signs[:, :, None], weights, moves, quick
             )
@@ -932,6 +966,7 @@ def _surface_power(
     persistence: float,
     studies: int,
     seed: int,
+    correlation: float,
 ) -> tuple[Power, ...]:
     """``power`` for a model past the main effects: each study draws every
     coefficient in every window and is read as ``_surface`` reads one.
@@ -959,7 +994,12 @@ def _surface_power(
     for size in (0.0, *effects):
         hits, kept, passengers = 0, 0, 0
         for _ in range(studies):
-            noise = _series(random, len(weights), len(fit.labels), persistence)
+            noise = _tied(
+                random,
+                _series(random, len(weights), len(fit.labels), persistence),
+                persistence,
+                correlation,
+            )
             drawn = spread * scale * noise + size * truth
             statistics, picked, _, _ = _surface(
                 drawn[None] * signs[:, :, None], weights, fit, compare, moves, rule
@@ -1078,14 +1118,14 @@ def _patterns(windows: int, rule: Rule) -> np.ndarray:
     there are no more than ``rule.draws``, a sample otherwise. Adjacent windows
     share a sign in groups of ``rule.together``.
     """
-    groups = -(-windows // rule.together)
+    groups = -(-windows // rule.flips)
     if 2**groups <= rule.draws:
         base = np.array(list(itertools.product((1.0, -1.0), repeat=groups)))
     else:
         random = np.random.default_rng(rule.seed)
         base = random.choice((1.0, -1.0), size=(rule.draws, groups))
         base[0] = 1.0
-    return np.repeat(base, rule.together, axis=1)[:, :windows]
+    return np.repeat(base, rule.flips, axis=1)[:, :windows]
 
 
 def _moved(
@@ -1180,10 +1220,12 @@ def _draw(
     windows: int,
     spread: float,
     persistence: float,
+    correlation: float = 0.0,
 ) -> np.ndarray:
     """One study's effects with nothing true, ``(windows, moves)``: each move has
-    the given spread across windows and persistence between adjacent ones, and the
-    options of one factor share their reference level's noise.
+    the given spread across windows and persistence between adjacent ones, the
+    options of one factor share their reference level's noise, and every move
+    shares ``correlation`` of its variance with the others.
     """
     parts = []
     for column in columns:
@@ -1192,7 +1234,22 @@ def _draw(
         else:
             level = _series(random, windows, column.options + 1, persistence)
             parts.append((level[:, 1:] - level[:, :1]) / np.sqrt(2))
-    return spread * np.hstack(parts)
+    return spread * _tied(random, np.hstack(parts), persistence, correlation)
+
+
+def _tied(
+    random: np.random.Generator,
+    series: np.ndarray,
+    persistence: float,
+    correlation: float,
+) -> np.ndarray:
+    """Unit-variance series given a part they all share, so that any two correlate
+    at ``correlation``.
+    """
+    if not correlation:
+        return series
+    common = _series(random, len(series), 1, persistence)
+    return np.sqrt(1 - correlation) * series + np.sqrt(correlation) * common
 
 
 def _series(
@@ -1227,16 +1284,16 @@ def _refuse_shape(design: Design, values: np.ndarray, weights: np.ndarray, rule:
 
 
 def _refuse_windows(windows: int, rule: Rule):
-    if not 0 < rule.bar < 1 or rule.threshold < 0 or rule.together < 1:
+    if not 0 < rule.bar < 1 or rule.threshold < 0 or rule.flips < 1:
         raise Refused(
             f"a rule needs a bar inside (0, 1), a threshold of zero or more and "
             f"together of one or more; got {rule}"
         )
-    groups = -(-windows // rule.together)
+    groups = -(-windows // rule.flips)
     patterns = min(2**groups, rule.draws)
     if windows < 3 or (patterns - 1) / patterns < rule.bar:
         raise Refused(
-            f"{windows} windows flipped {rule.together} together give {patterns} "
+            f"{windows} windows flipped {rule.flips} together give {patterns} "
             f"sign patterns, too few to reach a bar of {rule.bar}; use more "
             "windows, flip fewer together or lower the bar"
         )

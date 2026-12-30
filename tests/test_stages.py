@@ -7,7 +7,7 @@ import pathlib
 
 import pytest
 
-from ml_lab import reports, runs, stages
+from ml_lab import reads, reports, runs, stages
 from ml_lab.designs import Column, add_factor
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.reads import NOMINATED, Rule
@@ -634,3 +634,74 @@ def test_a_stepped_factor_is_read_with_its_squared_term(tmp_path_factory):
     assert listed["factors"][1]["steps"] is None
     assert [e.factor for e in result.read.interactions] == ["jitter^2", "jitter:skip"]
     assert result.read.curvature is None and result.read.terms == "quadratic"
+
+
+# What the power statement takes =====================================================
+
+
+def test_a_first_stage_names_its_spread_and_is_shown_a_worse_case(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "first")
+    stage = factored.stage()
+
+    with pytest.raises(Refused, match="has no spread to carry"):
+        stages.register(ledger, dataclasses.replace(stage, spread=None))
+    stages.register(ledger, stage)
+    listed = stages.registration(ledger, stage)
+    power = listed["power"]
+
+    assert listed["asked"] == {
+        "spread": 0.02,
+        "persistence": None,
+        "correlation": None,
+        "together": None,
+    }
+    assert listed["rule"]["together"] == 1 and power["carried"] is None
+    assert (power["persistence"], power["correlation"]) == (0.0, 0.0)
+    assert power["assumed"] == ["persistence", "correlation"]
+    assert power["pessimistic"]["persistence"] == 0.3
+    assert power["pessimistic"]["correlation"] == 0.3
+    assert [row["effect"] for row in power["pessimistic"]["table"]] == [0.0, 0.01, 0.03]
+    assert (
+        power["pessimistic"]["table"][0]["nominates"] > power["table"][0]["nominates"]
+    )
+
+
+def test_windows_flip_in_pairs_when_the_persistence_is_past_the_line(tmp_path_factory):
+    ledger = _ledger(tmp_path_factory, "pairs")
+    stage = factored.stage(persistence=0.3, correlation=0.1)
+
+    stages.register(ledger, stage)
+    listed = stages.registration(ledger, stage)
+
+    assert listed["rule"]["together"] == 2 and listed["power"]["assumed"] == []
+    assert listed["power"]["pessimistic"] is None
+    with pytest.raises(Refused, match="declares other rule than it registered"):
+        stages.registration(ledger, dataclasses.replace(stage, rule=Rule(together=1)))
+
+
+def test_a_later_stage_carries_what_the_last_read_measured(tmp_path_factory):
+    ledger = Ledger(tmp_path_factory.mktemp("carried") / "ml-lab")
+    factored.ingest(ledger, factored.head(720))
+    first = factored.stage()
+    stages.register(ledger, first)
+    _run(ledger, first)
+    result = stages.read(ledger, first)
+    later = factored.stage(
+        name="later",
+        spread=None,
+        seeds=(1, 2, 3, 4),
+        factors=(factored.jitter, factored.skip, factored.other_salts),
+        anchors=tuple(first.replicates[1].values()),
+    )
+
+    stages.register(ledger, later)
+    power = stages.registration(ledger, later)["power"]
+
+    noise = result.components
+    assert noise is not None and noise.within is not None and noise.compared is not None
+    assert power["carried"] == "screen" and "persistence" not in power["assumed"]
+    assert power["persistence"] == max(result.read.persistence, 0.0)
+    within = max(noise.unit or 0.0, 0.0) + noise.compared / 4
+    expected = max(noise.average, 0.0) + within * reads.reach(later.layout)
+    assert power["spread"] == pytest.approx(expected**0.5)
+    assert power["spread"] != pytest.approx(result.read.spread)

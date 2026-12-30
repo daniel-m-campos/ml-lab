@@ -539,23 +539,28 @@ def _design(report: Report) -> _Section:
             + "."
         )
     text.append(
-        f"Power as registered, for a spread of {_n(power['spread'])} and a "
-        f"persistence of {power['persistence']:.2f}, with {power['real']} real "
-        "factor: how often the read nominates, how many real factors the "
-        "nomination keeps and how many it moves by chance."
+        f"Power as registered, for a spread of {_n(power['spread'])}, a "
+        f"persistence of {power['persistence']:.2f} between adjacent windows and a "
+        f"correlation of {power['correlation']:.2f} between factors, with "
+        f"{power['real']} real factor: how often the read nominates, how many real "
+        "factors the nomination keeps and how many it moves by chance."
     )
-    rows = [
-        [
-            "nothing true" if row["effect"] == 0 else _n(row["effect"]),
-            f"{row['nominates']:.2f}",
-            f"{row['kept']:.2f}",
-            f"{row['passengers']:.2f}",
-        ]
-        for row in power["table"]
-    ]
-    tables = [
-        _Table(["true effect", "nominates", "real factors kept", "passengers"], rows)
-    ]
+    if power["carried"]:
+        text.append(
+            f"What the stage did not name of these was carried from the read of "
+            f"{power['carried']}."
+        )
+    header = ["true effect", "nominates", "real factors kept", "passengers"]
+    tables = [_Table(header, _power_rows(power["table"]))]
+    worse = power["pessimistic"]
+    if worse is not None:
+        text.append(
+            f"No read had measured the {' or the '.join(power['assumed'])}, so "
+            "the first table takes zero. The second takes "
+            f"{worse['persistence']:.2f} and {worse['correlation']:.2f}: where the "
+            "two tables differ, the answer rests on a number nobody has measured."
+        )
+        tables.append(_Table(header, _power_rows(worse["table"])))
     if report.result.anchors:
         tables.append(
             _Table(
@@ -571,6 +576,18 @@ def _design(report: Report) -> _Section:
             "predictions byte for byte before this stage was read."
         )
     return _Section("Design and power", text, tables)
+
+
+def _power_rows(table: list[dict[str, Any]]) -> list[list[str]]:
+    return [
+        [
+            "nothing true" if row["effect"] == 0 else _n(row["effect"]),
+            f"{row['nominates']:.2f}",
+            f"{row['kept']:.2f}",
+            f"{row['passengers']:.2f}",
+        ]
+        for row in table
+    ]
 
 
 def _looks(report: Report) -> _Section:

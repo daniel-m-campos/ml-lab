@@ -190,6 +190,21 @@ def _register(args: argparse.Namespace, ledger: Ledger) -> int:
     print()
     print(reads.power_markdown(stages.power_statement(ledger, stage)))
     listed = stages.registration(ledger, stage)
+    power = listed["power"]
+    print(
+        f"\nfor a spread of {power['spread']:.4g}, a persistence of "
+        f"{power['persistence']:.2f} and a correlation of "
+        f"{power['correlation']:.2f} between factors"
+        + (f", carried from {power['carried']}" if power["carried"] else "")
+    )
+    if power["pessimistic"] is not None:
+        worse = power["pessimistic"]
+        print(
+            f"\nno read has measured the {' or the '.join(power['assumed'])}; at "
+            f"{worse['persistence']:.2f} and {worse['correlation']:.2f} the table "
+            "reads:\n"
+        )
+        print(reads.power_markdown([reads.Power(**row) for row in worse["table"]]))
     fresh = sum(not held["carried"] for held in listed["treatments"])
     print(
         f"\n{len(stage.pipelines)} pipelines: {fresh} new treatments of "
