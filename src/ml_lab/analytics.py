@@ -56,12 +56,14 @@ from typing import Any
 import numpy as np
 
 from ml_lab import formats
+from ml_lab._older import older
 from ml_lab.dataset import Range
 from ml_lab.experiment import Pipeline
 from ml_lab.ledger import Event, Ledger, Refused
 
 RESAMPLES = 1000
 SEED = 0
+_STAGE = "declare an ml_lab.stages.Stage and read it once: lab register, run, read"
 ALPHA = 0.05
 POWER = 0.8
 KEEP, DROP, UNDECIDED = "keep", "drop", "undecided"
@@ -143,6 +145,10 @@ def paired(
         When a score or column is missing, the scores are on different datasets,
         their folds cover different rows, or the series differ in length.
     """
+    older(
+        "paired",
+        f"compare a candidate with the reference as a stage of one factor: {_STAGE}",
+    )
     (a, rows_a), (b, rows_b) = (_series(ledger, s, column) for s in (score_a, score_b))
     _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
     d = a - b
@@ -260,9 +266,30 @@ def paired_metric(
         not strictly between 0 and 1 or leaves a tail of less than one draw, or the
         metric is not finite on the stored series or on a resample.
     """
+    older(
+        "paired_metric",
+        "lab read checks a stage's nomination on the held-back rows, as "
+        "ml_lab.stages.held_back",
+    )
     if block_rows is not None:
         _warn_renamed("block_rows", "chunk_rows")
         chunk_rows = block_rows
+    return _paired_metric(
+        ledger, score_a, score_b, metrics, metric, chunk_rows, resamples, alpha
+    )
+
+
+def _paired_metric(
+    ledger: Ledger,
+    score_a: str,
+    score_b: str,
+    metrics: Callable[[np.ndarray], dict[str, float]],
+    metric: str,
+    chunk_rows: int = 1,
+    resamples: int = RESAMPLES,
+    alpha: float = ALPHA,
+) -> MetricPaired:
+    """``paired_metric`` without its warning: what a stage's held-back check runs."""
     if chunk_rows < 1 or resamples < 2:
         raise Refused(
             f"chunk_rows={chunk_rows} and resamples={resamples}: a chunk holds at "
@@ -387,6 +414,10 @@ def paired_sets(
         When a set is empty, a member has no latest score under the evaluation, or
         the members' scores do not share one set of folds.
     """
+    older(
+        "paired_sets",
+        f"give a stage its seeds, which it reads as replicates: {_STAGE}",
+    )
     if not pipelines or not references:
         raise Refused("paired_sets needs at least one pipeline id in each set")
     values = _fold_values(ledger, evaluation, metric, [*pipelines, *references])
@@ -539,6 +570,7 @@ def leave_one_out(
         scores do not share one set of folds, there is one fold, or the metric has
         no direction.
     """
+    older("leave_one_out", f"enter each change as a factor of a stage: {_STAGE}")
     _refuse_level(alpha=alpha)
     if not without or floor < 0:
         raise Refused(
@@ -647,6 +679,11 @@ def effects(
         has no latest score under the evaluation, or the scores do not share one
         set of folds.
     """
+    older(
+        "effects",
+        "the read of a registered stage gives the effect of each factor: lab read, "
+        "or ml_lab.stages.read",
+    )
     runs = [tuple(key) for key in design]
     factors = list(dict.fromkeys(name for key in sorted(runs, key=len) for name in key))
     levels = {f: np.array([1.0 if f in key else -1.0 for key in runs]) for f in factors}

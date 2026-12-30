@@ -27,6 +27,7 @@ from typing import Any, cast
 import numpy as np
 
 from ml_lab import formats, identity
+from ml_lab._older import older
 from ml_lab.identity import Refused
 
 
@@ -524,6 +525,11 @@ def factorial(
     [(), ('shrunk',), ('wide',), ('shrunk', 'wide')]
     >>> pipelines = list(design.values())  # doctest: +SKIP
     """
+    older(
+        "factorial",
+        "declare the changes as the factors of an ml_lab.stages.Stage, which lays "
+        "out its own treatments",
+    )
     names = [v.name for v in variants]
     least = 3 if half else 2
     if len(variants) < least or "" in names or len(set(names)) < len(names):

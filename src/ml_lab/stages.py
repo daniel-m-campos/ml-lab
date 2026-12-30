@@ -1278,9 +1278,9 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
     """The nominated treatment against the reference on the held-back rows.
 
     Each seed of the nominated treatment is paired with a seed of the reference,
-    and the deciding metric's difference is resampled over the rows by
-    ``ml_lab.analytics.paired_metric``. The first call that finds both scored
-    records the result; the val evaluation scores each pipeline once.
+    and the deciding metric's difference is resampled over the rows by a paired
+    bootstrap. The first call that finds both scored records the result; the val
+    evaluation scores each pipeline once.
 
     Returns
     -------
@@ -1313,7 +1313,7 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
         return None
     sign = -1.0 if evaluation.scorer.directions.get(stage.deciding) == "min" else 1.0
     found = [
-        analytics.paired_metric(
+        analytics._paired_metric(
             ledger,
             scored[ours.id]["id"],
             scored[theirs.id]["id"],

@@ -5036,3 +5036,22 @@ def test_a_planned_feature_file_that_cannot_be_read_is_recomputed(
     assert not report.failed and report.features_computed == 1
     assert synthetic.FEATURE_CALLS.count(load(ledger, dataset).rows) == 1
     assert _count(ledger, "event_feature") == 1 and not list(planned.iterdir())
+
+
+def test_the_older_analysis_path_warns_and_names_the_stage():
+    none: Any = None
+    calls = {
+        "factorial": lambda: ml_lab.factorial(none),
+        "paired": lambda: ml_lab.paired(none, "a", "b", "x"),
+        "paired_metric": lambda: ml_lab.paired_metric(none, "a", "b", none, "x"),
+        "paired_sets": lambda: ml_lab.paired_sets(none, "e", "m", [], []),
+        "leave_one_out": lambda: ml_lab.leave_one_out(none, "e", "m", "p", {}, 0.0),
+        "effects": lambda: ml_lab.effects(none, "e", "m", {}),
+    }
+    for name, call in calls.items():
+        with pytest.warns(DeprecationWarning, match=f"{name} is the older") as caught:
+            with pytest.raises((Refused, AttributeError, TypeError)):
+                call()
+        assert "goes in 0.5.0" in str(caught[0].message)
+        assert "tage" in str(caught[0].message)
+        assert caught[0].filename == __file__

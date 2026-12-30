@@ -30,6 +30,9 @@ packages = ["src/ml_lab"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:.* is the older analysis path:DeprecationWarning",
+]
 
 [tool.pyright]
 include = ["src", "tests"]
