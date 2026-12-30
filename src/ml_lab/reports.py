@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import html
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -27,7 +28,7 @@ from ml_lab import analytics, mixed, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.mixed import Mixed
 from ml_lab.reads import Effect
-from ml_lab.stages import Carried, Fitted, Forward, Stage, StageRead
+from ml_lab.stages import Carried, Fitted, Forward, HeldBack, Stage, StageRead
 from ml_lab.terms import MAIN, QUADRATIC
 
 SHADE_AT = 4.0
@@ -39,6 +40,7 @@ class _Table:
     header: list[str]
     rows: list[list[str]]
     shade: list[list[float | None]] | None = None
+    prose: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,6 +63,8 @@ class Report:
         The recorded read.
     fitted : Fitted | None
         The nominated treatment's own result, once it is scored.
+    held : HeldBack | None
+        The nomination on the rows the dataset held back, once checked.
     forward : Forward | None
         The nomination on windows that came after the read, once there are any.
     model : Mixed | None
@@ -78,6 +82,7 @@ class Report:
     model: Mixed | None
     carried: tuple[Carried, ...]
     looks: list[dict[str, Any]]
+    held: HeldBack | None = None
 
     def markdown(self) -> str:
         """The report as markdown."""
@@ -167,7 +172,14 @@ def report(
         model=described,
         carried=stages.carried(ledger, earlier, stage) if earlier else (),
         looks=stages.looks(ledger, stage.evaluation),
+        held=stages.checked(ledger, stage),
     )
+
+
+UNEVEN = 2.0
+"""The ratio of the longest window to the shortest past which a report warns that
+its intervals run narrow.
+"""
 
 
 # Private Functions ==================================================================
@@ -188,9 +200,71 @@ def _sections(report: Report) -> list[_Section]:
     sections += [_design(report), _looks(report)]
     if report.forward is not None:
         sections.append(_later(report))
+    if report.held is not None:
+        sections.append(_held_back(report))
     if report.carried:
         sections.append(_carried(report))
-    return sections
+    if report.registered["clock"]:
+        return sections
+    return [_reworded(section) for section in sections]
+
+
+_FOLDS = (
+    (r"\bWindows\b", "Folds"),
+    (r"\bwindows\b", "folds"),
+    (r"\bwindow\b", "fold"),
+    (r"\bdays\b", "rows"),
+)
+
+
+def _reworded(section: _Section) -> _Section:
+    """A section of a stage without a clock: its blocks are folds of rows, so the
+    prose and the headers say so. Cells are left as they are, but for a table whose
+    cells are prose.
+    """
+
+    def said(text: str) -> str:
+        for pattern, word in _FOLDS:
+            text = re.sub(pattern, word, text)
+        return text
+
+    return dataclasses.replace(
+        section,
+        title=said(section.title),
+        text=[said(line) for line in section.text],
+        tables=[
+            dataclasses.replace(
+                table,
+                header=[said(h) for h in table.header],
+                rows=[
+                    [said(cell) if table.prose else cell for cell in row]
+                    for row in table.rows
+                ],
+            )
+            for table in section.tables
+        ],
+    )
+
+
+def _held_back(report: Report) -> _Section:
+    held = report.held
+    assert held is not None
+    clear = held.low > 0 or held.high < 0
+    text = [
+        f"The dataset holds {held.rows} scoring units back from every fold. On "
+        f"them the nominated treatment gains {_n(held.gain)} over the reference "
+        f"(95% interval {_n(held.low)} to {_n(held.high)}, standard error "
+        f"{_n(held.se)}), over {held.seeds} pairs of seeds.",
+        f"Where the treatment was chosen, the gain was {_n(held.before)}. Only the "
+        "held-back units test it, and they were scored once.",
+        "The interval resamples the held-back units with the fitted models fixed: "
+        "it says how these fits would do on other units like them, not how another "
+        "training sample would.",
+        "The interval excludes zero."
+        if clear
+        else "The interval includes zero, so the held-back units do not confirm it.",
+    ]
+    return _Section("The held-back rows", text)
 
 
 def _model(model: Mixed) -> _Section:
@@ -225,8 +299,8 @@ def _outcome(report: Report) -> _Section:
         lead = (
             f"Nominated on all days. The treatment below was chosen and judged "
             f"on the same {days} days in {len(held.days)} windows, so nothing here "
-            "tests it. Its test is the days that come later."
-        )
+            "tests it. "
+        ) + _test_of(report)
     else:
         lead = (
             f"Not nominated. The statistic sits above {held.read.share:.0%} of its "
@@ -235,6 +309,21 @@ def _outcome(report: Report) -> _Section:
         )
     asked = f"Question: {report.registered['question']}"
     return _Section(f"{held.name}: {held.read.outcome}", [asked, lead])
+
+
+def _test_of(report: Report) -> str:
+    """Where a nomination's test is: later days with a clock, held-back rows
+    without one, and nowhere when the study kept none.
+    """
+    if report.registered["clock"]:
+        return "Its test is the days that come later."
+    if report.held is not None:
+        return "Its test is the held-back rows, further down."
+    return (
+        "No clock brings new rows and none were held back, so nothing will test "
+        "it. The claim is the narrower one: on these fits and these rows the "
+        "treatment did better, at a rate of false nominations the rule set."
+    )
 
 
 def _nomination(report: Report) -> _Section:
@@ -320,6 +409,12 @@ def _effects(report: Report) -> _Section:
         "when better. Its standard error is its scatter across the windows, "
         "weighted by days, and the interval is 95% on that scatter."
     ]
+    if max(held.days) > UNEVEN * min(held.days):
+        text.append(
+            f"The longest window holds {max(held.days)} days and the shortest "
+            f"{min(held.days)}. Past a range of {UNEVEN:g} to 1 the intervals here "
+            "are a few percent too narrow; the nomination's null is not affected."
+        )
     curve = held.read.curvature
     if curve is not None:
         side = "beats" if curve.mean > 0 else "trails"
@@ -439,11 +534,14 @@ def _noise(report: Report) -> _Section:
         f"Across windows, one factor's effect has a standard deviation of "
         f"{_n(read.spread)}. This is the number a later stage's power statement "
         "takes as its spread.",
-        f"Between adjacent windows the effects correlate at {read.persistence:.2f}; "
-        f"with no persistence that reads about {-1 / windows:.2f}. A clearly "
-        "positive value means the sign-flip null is too lenient unless adjacent "
-        "windows flip together.",
     ]
+    if report.registered["clock"]:
+        text.append(
+            f"Between adjacent windows the effects correlate at "
+            f"{read.persistence:.2f}; with no persistence that reads about "
+            f"{-1 / windows:.2f}. A clearly positive value means the sign-flip null "
+            "is too lenient unless adjacent windows flip together."
+        )
     if held.seed_sd is not None:
         text.append(
             f"Between seeds of one treatment in one window the standard "
@@ -498,7 +596,8 @@ def _noise(report: Report) -> _Section:
             _sd(noise.average),
         ],
     ]
-    return _Section("Noise", text, [_Table(["source", "standard deviation"], rows)])
+    table = _Table(["source", "standard deviation"], rows, prose=True)
+    return _Section("Noise", text, [table])
 
 
 def _sd(variance: float | None) -> str:
@@ -561,6 +660,18 @@ def _design(report: Report) -> _Section:
             "two tables differ, the answer rests on a number nobody has measured."
         )
         tables.append(_Table(header, _power_rows(worse["table"])))
+    for cut in power["by_folds"] or []:
+        tables.append(
+            _Table(
+                [f"at {cut['folds']} folds: true effect", *header[1:]],
+                _power_rows(cut["table"]),
+            )
+        )
+    if power["by_folds"]:
+        text.append(
+            "The last tables are the same rows cut into 5, 10 and 20 folds. More "
+            "folds know the noise better and cost as many more fits."
+        )
     if report.result.anchors:
         tables.append(
             _Table(

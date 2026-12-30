@@ -551,7 +551,8 @@ def _fit_nominated(
 ):
     """Score the reference and the nominated treatment under the evaluation the
     stage was read on and, when rows were appended since, under the one on the
-    longer dataset, which fits only the new windows.
+    longer dataset, which fits only the new windows. When the dataset holds rows
+    back, plan and score the two there, once.
     """
     wanted = [
         *stage.replicates[stage.layout.reference].values(),
@@ -572,6 +573,23 @@ def _fit_nominated(
             print(f"lab read: {name} failed: {error}")
         if report.run:
             print(f"run {report.run}: {_counts(report)}")
+    check = stages.plan_check(ledger, stage)
+    if check is None or stages.checked(ledger, stage) is not None:
+        return
+    evaluation, listed = check
+    report = runs.run(
+        ledger,
+        listed,
+        evaluation,
+        code_root=root,
+        log=lambda line: print(line, flush=True),
+    )
+    for name, error in report.failed.items():
+        print(f"lab read: {name} failed on the held-back rows: {error}")
+    found = stages.held_back(ledger, stage)
+    if found is not None:
+        span = f"{found.low:.4g} to {found.high:.4g}"
+        print(f"held-back rows: gain {found.gain:.4g} ({span})")
 
 
 def _code_root(module: Any) -> pathlib.Path:

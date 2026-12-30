@@ -36,12 +36,13 @@ from typing import Any
 
 import numpy as np
 
-from ml_lab import identity, reads
+from ml_lab import analytics, identity, reads
 from ml_lab.dataset import lineage, load, resolve
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
 from ml_lab.reads import PERSISTENT, Components, Effect, Grid, Power, Read, Rule
+from ml_lab.splits import Holdout
 from ml_lab.terms import MAIN
 
 
@@ -460,6 +461,40 @@ class Forward:
 
 
 @dataclasses.dataclass(frozen=True)
+class HeldBack:
+    """A nomination on the rows the dataset held back from every choice: its test
+    when the rows have no clock.
+
+    Attributes
+    ----------
+    evaluation : str
+        The val evaluation the rows were scored under.
+    rows : int
+        The scoring units paired.
+    seeds : int
+        The seeds of the nominated treatment paired with seeds of the reference.
+    gain : float
+        The nominated treatment's deciding metric less the reference's on those
+        rows, the mean over the seed pairs, signed so that positive is better.
+    se : float
+        Its standard error by a paired bootstrap over the rows, given the fits.
+    low, high : float
+        The 95% interval by that bootstrap.
+    before : float
+        The gain on the folds the read used, where the treatment was chosen.
+    """
+
+    evaluation: str
+    rows: int
+    seeds: int
+    gain: float
+    se: float
+    low: float
+    high: float
+    before: float
+
+
+@dataclasses.dataclass(frozen=True)
 class Carried:
     """One factor's effect in two stages, to see whether it carried over a move of
     the reference.
@@ -565,6 +600,13 @@ class StageRead:
     components: Components | None = None
 
 
+_POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
+"""Power tables already simulated in this process, by everything they depend on:
+the simulation is seeded, so the same inputs give the same table.
+"""
+FOLDS = (5, 10, 20)
+"""The fold counts a stage without a clock is shown its power at."""
+HELD_BACK = "held-back"
 PESSIMISTIC = 0.3
 """The persistence and the correlation a stage's second power table takes when the
 first assumed them to be zero.
@@ -616,24 +658,48 @@ def register(ledger: Ledger, stage: Stage) -> str:
         return _registered(ledger, stage)["id"]
     layout = stage.layout
     labels, days = _windows(ledger, evaluation)
-    taken = _power_inputs(ledger, backbone, stage)
+    clock = _clock(ledger, evaluation)
+    taken = _power_inputs(ledger, backbone, stage, clock)
     rule = dataclasses.replace(stage.rule, together=taken["together"])
 
-    def table(persistence: float, correlation: float) -> list[dict[str, Any]]:
-        rows = reads.power(
-            [f.column for f in stage.factors],
-            len(days),
-            taken["spread"],
-            stage.effects,
+    def table(
+        persistence: float, correlation: float, folds: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The power table; with ``folds``, as it would be had the same rows been
+        cut into that many equal folds, where an effect inside one fold is noisier
+        in proportion.
+        """
+        blocks = len(days) if folds is None else folds
+        spread = taken["spread"] * float(np.sqrt(blocks / len(days)))
+        weights = tuple(days) if folds is None else None
+        asked = (
+            tuple(f.column for f in stage.factors),
+            layout.levels.tobytes(),
+            blocks,
+            spread,
+            tuple(stage.effects),
             rule,
-            real=stage.real,
-            persistence=persistence,
-            days=days,
-            design=layout,
-            terms=stage.terms,
-            correlation=correlation,
+            stage.real,
+            persistence,
+            weights,
+            stage.terms,
+            correlation,
         )
-        return [dataclasses.asdict(row) for row in rows]
+        if asked not in _POWER:
+            _POWER[asked] = reads.power(
+                [f.column for f in stage.factors],
+                blocks,
+                spread,
+                stage.effects,
+                rule,
+                real=stage.real,
+                persistence=persistence,
+                days=weights,
+                design=layout,
+                terms=stage.terms,
+                correlation=correlation,
+            )
+        return [dataclasses.asdict(row) for row in _POWER[asked]]
 
     worse = {
         name: max(taken[name], PESSIMISTIC) if name in taken["assumed"] else taken[name]
@@ -689,6 +755,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "responses": [dataclasses.asdict(r) for r in stage.responses],
         "rule": dataclasses.asdict(rule),
         "asked": _asked(stage),
+        "clock": clock,
         "terms": stage.terms,
         "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": {
@@ -733,6 +800,19 @@ def register(ledger: Ledger, stage: Stage) -> str:
                 worse | {"table": table(worse["persistence"], worse["correlation"])}
                 if taken["assumed"]
                 else None
+            ),
+            "by_folds": (
+                None
+                if clock
+                else [
+                    {
+                        "folds": folds,
+                        "table": table(
+                            taken["persistence"], taken["correlation"], folds
+                        ),
+                    }
+                    for folds in FOLDS
+                ]
             ),
         },
     }
@@ -882,6 +962,10 @@ def read(ledger: Ledger, stage: Stage) -> StageRead:
         directions.get(stage.deciding, "max"),
         stage.terms,
     )
+    if not payload["clock"]:
+        result = dataclasses.replace(
+            result, outcome=result.outcome.replace("all days", "all rows")
+        )
     fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
     free = {m: t for m, t in means.items() if m not in fixed}
@@ -1067,6 +1151,173 @@ def forwarded(ledger: Ledger, stage: Stage) -> Forward | None:
         _effect_in(held["gain"]),
         _in(held["before"]),
     )
+
+
+def check_evaluation(ledger: Ledger, stage: Stage) -> Evaluation | None:
+    """The evaluation that checks a stage's nomination on the rows its dataset
+    holds back, or None when the dataset holds none back.
+
+    A study chooses at ingest: ``record(val_from=...)`` keeps a range no fold of
+    the stage's evaluation may read, and this evaluation trains before it and
+    scores it once per pipeline.
+    """
+    evaluation = _resolved(ledger, stage.evaluation)
+    held = ledger.event(Event.DATASET, evaluation.dataset_id)["payload"]
+    start = held.get("val_from")
+    if start is None:
+        return None
+    end = held["rows"] if held.get("test_from") is None else held["test_from"]
+    return dataclasses.replace(
+        evaluation,
+        split=Holdout(train_size=int(start), test_size=int(end) - int(start)),
+        val=True,
+        test=False,
+        name="held back",
+    )
+
+
+def plan_check(
+    ledger: Ledger, stage: Stage
+) -> tuple[Evaluation, list[Pipeline]] | None:
+    """Name the pipelines the held-back rows will score, before they do.
+
+    The first call records a note tagged ``plan`` about the reference's and the
+    nominated treatment's pipelines, which is what lets a val evaluation score
+    them. Each must have been declared by a run already.
+
+    Returns
+    -------
+    tuple[Evaluation, list[Pipeline]] | None
+        The check evaluation and the pipelines to run under it; None when the
+        stage is not read, nominated nothing, or its dataset holds no rows back.
+    """
+    result = recorded(ledger, stage)
+    evaluation = check_evaluation(ledger, stage)
+    if result is None or evaluation is None or not any(result.read.chosen.values()):
+        return None
+    wanted = [
+        *stage.replicates[stage.layout.reference].values(),
+        *stage.nominated(result.read.chosen).values(),
+    ]
+    planned = {
+        row["about"]
+        for row in ledger.sql("SELECT about FROM note_about WHERE tag = 'plan'")
+    }
+    fresh = [p.id for p in wanted if p.id not in planned]
+    if fresh:
+        note(
+            ledger,
+            f"stage {stage.name}: the nominated treatment against the reference on "
+            f"the held-back rows, by {stage.deciding}; nominated at a bar of "
+            f"{result.read.share:.0%} of its null",
+            about=fresh,
+            tag="plan",
+        )
+    return evaluation, wanted
+
+
+def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
+    """The nominated treatment against the reference on the held-back rows.
+
+    Each seed of the nominated treatment is paired with a seed of the reference,
+    and the deciding metric's difference is resampled over the rows by
+    ``ml_lab.analytics.paired_metric``. The first call that finds both scored
+    records the result; the val evaluation scores each pipeline once.
+
+    Returns
+    -------
+    HeldBack | None
+        The gain with its interval; None before the read, when no factor moved,
+        when the dataset holds no rows back, or while the two are not scored there.
+
+    Raises
+    ------
+    Refused
+        When the stage is not registered.
+    """
+    kept = checked(ledger, stage)
+    if kept is not None:
+        return kept
+    result = recorded(ledger, stage)
+    evaluation = check_evaluation(ledger, stage)
+    if result is None or evaluation is None or not any(result.read.chosen.values()):
+        return None
+    base = stage.replicates[stage.layout.reference]
+    moved = stage.nominated(result.read.chosen)
+    shared = [seed for seed in moved if seed in base]
+    pairs = (
+        [(moved[seed], base[seed]) for seed in shared]
+        if shared
+        else list(zip(moved.values(), base.values(), strict=False))
+    )
+    scored = _scores(ledger, evaluation.id, [p.id for pair in pairs for p in pair])
+    if any(p.id not in scored for pair in pairs for p in pair):
+        return None
+    sign = -1.0 if evaluation.scorer.directions.get(stage.deciding) == "min" else 1.0
+    found = [
+        analytics.paired_metric(
+            ledger,
+            scored[ours.id]["id"],
+            scored[theirs.id]["id"],
+            evaluation.scorer.metrics,
+            stage.deciding,
+        )
+        for ours, theirs in pairs
+    ]
+    gain = sign * float(np.mean([f.delta for f in found]))
+    edges = sorted(
+        sign * float(np.mean([getattr(f, side) for f in found]))
+        for side in ("low", "high")
+    )
+    own = fitted(ledger, stage)
+    out = HeldBack(
+        evaluation=evaluation.id,
+        rows=found[0].n,
+        seeds=len(pairs),
+        gain=gain,
+        se=float(np.mean([f.se for f in found])),
+        low=edges[0],
+        high=edges[1],
+        before=float("nan") if own is None else own.gain.mean,
+    )
+    event = _registered(ledger, stage)
+    ledger.append(
+        Event.READ,
+        event["stream"],
+        stage.name,
+        {
+            "kind": HELD_BACK,
+            "stage": event["id"],
+            "name": stage.name,
+            "deciding": stage.deciding,
+            "outcome": result.read.outcome,
+            **dataclasses.asdict(out),
+            "before": _out(out.before),
+        },
+    )
+    return out
+
+
+def checked(ledger: Ledger, stage: Stage) -> HeldBack | None:
+    """The held-back check a stage has on record, or None when it has none. It
+    reads no score and writes nothing, so a report can print it.
+
+    Raises
+    ------
+    Refused
+        When the stage is not registered.
+    """
+    event = _registered(ledger, stage)
+    seen = [
+        e["payload"]
+        for e in ledger.events(type=Event.READ, stream=event["stream"])
+        if e["payload"]["kind"] == HELD_BACK and e["payload"]["stage"] == event["id"]
+    ]
+    if not seen:
+        return None
+    held = seen[-1]
+    names = [f.name for f in dataclasses.fields(HeldBack)]
+    return HeldBack(**{n: held[n] for n in names} | {"before": _in(held["before"])})
 
 
 def carried(ledger: Ledger, earlier: Stage, later: Stage) -> tuple[Carried, ...]:
@@ -1354,14 +1605,17 @@ def _asked(stage: Stage) -> dict[str, Any]:
     }
 
 
-def _power_inputs(ledger: Ledger, backbone: str, stage: Stage) -> dict[str, Any]:
+def _power_inputs(
+    ledger: Ledger, backbone: str, stage: Stage, clock: bool
+) -> dict[str, Any]:
     """The spread, persistence and correlation a stage's power statement takes, and
     how many adjacent windows flip together: each as declared, else carried from
     the last read on the backbone, else assumed.
 
     The carried spread is rebuilt for this stage: an effect's true variance across
     windows, plus the noise inside a window at this stage's seeds and design.
-    Without components it is the earlier read's spread as measured.
+    Without components it is the earlier read's spread as measured. Folds without
+    a clock have no order, so nothing persists between them and each flips alone.
     """
     earlier = _reads(ledger, backbone)
     last = earlier[-1]["payload"] if earlier else None
@@ -1376,6 +1630,8 @@ def _power_inputs(ledger: Ledger, backbone: str, stage: Stage) -> dict[str, Any]
     if spread is None and last is not None:
         spread = _carried_spread(last, stage)
     persistence = stage.persistence
+    if persistence is None and not clock:
+        persistence = 0.0
     if persistence is None:
         persistence = max(float(last["read"]["persistence"]), 0.0) if last else 0.0
         assumed += [] if last else ["persistence"]
@@ -1387,7 +1643,7 @@ def _power_inputs(ledger: Ledger, backbone: str, stage: Stage) -> dict[str, Any]
         assumed += [] if known is not None else ["correlation"]
     together = stage.rule.together
     if together is None:
-        together = 2 if persistence > PERSISTENT else 1
+        together = 2 if clock and persistence > PERSISTENT else 1
     return {
         "spread": float(spread or 0.0),
         "persistence": float(persistence),
@@ -1454,6 +1710,13 @@ def _codes(stage: Stage, factor: Factor) -> tuple[int, ...]:
     """The level indices the stage's design holds for a factor, beside 0."""
     column = stage.layout.levels[:, stage.layout.factors.index(factor.name)]
     return tuple(int(code) for code in np.unique(column) if code)
+
+
+def _clock(ledger: Ledger, evaluation: Evaluation) -> bool:
+    """Whether the evaluation's dataset has a clock: its blocks are then windows of
+    days, and without one they are folds of rows.
+    """
+    return load(ledger, evaluation.dataset_id).ts is not None
 
 
 def _windows(ledger: Ledger, evaluation: Evaluation) -> tuple[list[str], list[int]]:
