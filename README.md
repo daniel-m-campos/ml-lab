@@ -179,7 +179,7 @@ def evaluations(dataset: str) -> list[Evaluation]:
 
 ## A study as stages
 
-With a clock, a study can run as one record that grows. Every treatment is scored on every walk-forward window, no day is held back, and a design is registered before its treatments and read once. A module that exposes `stage` is a registered design:
+A study is a series of stages. A stage is one designed experiment: it declares its treatments, the terms of its model and the rule of its read before any treatment is scored, and it is read once. Rows with a clock and rows without one take the same shape. A module that exposes `stage` is a registered design:
 
 ```python
 # project/screen.py
@@ -193,15 +193,16 @@ walk = Evaluation("toy", CalendarWalkForward("2021-05-04"), scorer, name="walk f
 stage = ml_lab.Stage(
     name="screen",
     question="does more shrinkage or a lagged feature help?",
-    evaluation=walk,
-    reference=ridge,                                   # shrinkage 10: the centre
+    evaluation=walk,                                   # its folds are the stage's blocks
+    reference=ridge,                                   # alpha 1: the centre
     factors=(
-        ml_lab.Factor("shrinkage", low=ridge.with_params(alpha=1.0), high=ridge.with_params(alpha=100.0)),
+        ml_lab.Factor("shrinkage", field="alpha", centre=1.0, step=10.0, scale="log"),
         ml_lab.Factor("lagged", options=(ridge.with_params(lagged=True),)),
     ),
+    terms="main",                                      # or "interactions", or "quadratic"
     deciding="mse",                                    # one response decides
-    spread=0.02,                                       # an effect's scatter across windows, measured
     effects=(0.01, 0.03),                              # the effect sizes the power table prints
+    spread=0.02,                                       # a first stage names it; later stages carry it
     rule=ml_lab.Rule(bar=0.8, threshold=1.0),          # chosen from that table, before the run
 )
 ```
@@ -212,7 +213,21 @@ lab run project/screen.py                             # fits the stage's pipelin
 lab read project/screen.py --report screen.html       # the one read, then the report; again prints the recorded read
 ```
 
-The read takes each factor's effect in every window, weights the windows by days, and picks the moves that clear the threshold. It then makes that same choice again under every sign pattern of the windows, so the statistic is judged against a null that includes the choosing. The outcome is worded `nominated on all days` or `not nominated`: the treatment was chosen and judged on the same days, and its test is the days that come later. When rows are appended, `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. `ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) adds a mixed model to the report as description. Rows with no time order keep the val and test ranges above.
+**Blocks.** The evaluation's split declares the blocks. With a clock they are walk-forward windows, weighted by their days. Without one they are fixed folds, weighted by their rows: use `ContiguousKFold(10)`, order the rows at ingest with `stratified_order` so each fold holds every class in its share, and pass `group=` to keep groups whole. A learner with a seed adds `seeds=(1, 2, 3)` and `seeded=`, a function from a pipeline and a seed to the pipeline at that seed. Seeds are replicates: the recipe refit on the same folds.
+
+**Factors.** A numeric factor is declared by the params field it moves, the value at the reference and the step, so a pipeline can be built at any level and each level is recorded in absolute units. A categorical factor lists its options. One factor is a candidate against the reference.
+
+**Terms.** `"main"` fits the main effects, for a screen. `"interactions"` adds the two-factor interactions. `"quadratic"` adds the squared terms of the numeric factors and needs the axial treatments `ml_lab.designs.composite` adds. What a design cannot separate is named as aliased before the run.
+
+**The read.** Each block is fitted by least squares, and an effect's standard error is its scatter across blocks. The read picks the moves that clear the threshold, then makes that same choice again under every sign pattern of the blocks, so the statistic is judged against a null that includes the choosing. The report also splits the noise into its sources: between seeds, between blocks, and how much each effect differs from block to block. A later stage's power table carries those numbers forward, so only a study's first stage names its spread.
+
+**The test of a nomination.** A treatment is chosen and judged on the same rows, so the outcome is worded `nominated on all days`, or `on all rows`, and its test lies elsewhere. With a clock it is the days that come later: `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. Without a clock the study chooses at ingest. Hold a val range back with `record(val_from=...)` and `lab read` scores the reference and the nominated treatment on it once. Hold nothing back and the report states the narrower claim.
+
+**When a fit does not come back.** `lab read --uneven` reads the stage on the scores it has and the report names what was missing.
+
+**The next stage.** The report gives the effects in absolute units and the fitted coefficients with their standard errors. Where to move next, a step along the gradient or a new centre, is planned by hand from those.
+
+`ml_lab.designs` lays out fractions with their alias report, `ml_lab.reads.power` computes the power table, `ml_lab.sizing.walk_forward` sizes the split, and `ml_lab.mixed` (the `mixed` extra) fits the same model as a cross-check.
 
 ## Run and read
 
@@ -236,7 +251,7 @@ SELECT name, reference_name, delta_mean, delta_std, t, wins, n_folds FROM head_t
 WHERE source = 'toy' AND reference_name = 'ridge' AND metric = 'mse';
 ```
 
-`board` holds the latest score per evaluation, pipeline and metric, whoever recorded it, and `current = 1` marks the ids the newest run that listed each name declared, so an edited pipeline's old id drops out of `WHERE current = 1` (a pipeline no run lists any more stays current under its last name), and an evaluation re-declared under its name on the same dataset, with another split or `scorer_params`, drops its old id's rows the same way, while an unnamed evaluation has nothing to supersede it; `direction` is the newest score's for that evaluation and metric, and `rank` (1 is the best) and `head_to_head`'s `wins` follow it, so a scorer edit that flips a direction reorders every row. `head_to_head` pairs pipelines fold by fold: `delta_mean` is name minus reference, `t` is fold-paired, `mixed_hosts` is 1 when the pair's fits ran on more than one host, and `pair_fold` holds the per-fold rows. `ml_lab.smallest_detectable(delta_std, n_folds)` is the smallest true difference a fold-paired t test would detect, at 5% two-sided and 80% power by default (`1.66 * delta_std` at five folds); `lab run --reference` prints it beside each pair, so a small delta with a small t is read against what the folds could have shown. `ml_lab.paired_sets(ledger, evaluation, metric, [ids], [reference ids])` pairs a set against a set on the fold means, for a seed set as the reference. `ml_lab.leave_one_out(ledger, evaluation, metric, full_id, {"change": id_without_it}, floor)` reads what each change adds to a merged pipeline as the fold-paired interval of full minus without, signed so positive helps, with a verdict against the noise floor: `drop` when the whole interval is under the floor, `keep` when it is above zero and reaches the floor, `undecided` otherwise. For a metric that does not add over rows, `ml_lab.paired_metric(ledger, score_a, score_b, scorer.metrics, "auc")` resamples the two stored series together and returns the difference with its bootstrap standard error and its `1 - alpha` interval (95% by default), which is the paired read at one fold. At one fold, or between an evaluation and a refit-cadence twin whose finer folds cover the same rows, `ml_lab.paired` pairs the stored series row by row:
+`board` holds the latest score per evaluation, pipeline and metric, whoever recorded it, and `current = 1` marks the ids the newest run that listed each name declared, so an edited pipeline's old id drops out of `WHERE current = 1` (a pipeline no run lists any more stays current under its last name), and an evaluation re-declared under its name on the same dataset, with another split or `scorer_params`, drops its old id's rows the same way, while an unnamed evaluation has nothing to supersede it; `direction` is the newest score's for that evaluation and metric, and `rank` (1 is the best) and `head_to_head`'s `wins` follow it, so a scorer edit that flips a direction reorders every row. `head_to_head` pairs pipelines fold by fold: `delta_mean` is name minus reference, `t` is fold-paired, `mixed_hosts` is 1 when the pair's fits ran on more than one host, and `pair_fold` holds the per-fold rows. The comparison functions in the rest of this paragraph, with `ml_lab.factorial` and `ml_lab.effects`, are the older analysis path: in 0.4.0 each call warns and names the stage step that replaces it, and 0.5.0 removes them. `ml_lab.smallest_detectable(delta_std, n_folds)` is the smallest true difference a fold-paired t test would detect, at 5% two-sided and 80% power by default (`1.66 * delta_std` at five folds); `lab run --reference` prints it beside each pair, so a small delta with a small t is read against what the folds could have shown. `ml_lab.paired_sets(ledger, evaluation, metric, [ids], [reference ids])` pairs a set against a set on the fold means, for a seed set as the reference. `ml_lab.leave_one_out(ledger, evaluation, metric, full_id, {"change": id_without_it}, floor)` reads what each change adds to a merged pipeline as the fold-paired interval of full minus without, signed so positive helps, with a verdict against the noise floor: `drop` when the whole interval is under the floor, `keep` when it is above zero and reaches the floor, `undecided` otherwise. For a metric that does not add over rows, `ml_lab.paired_metric(ledger, score_a, score_b, scorer.metrics, "auc")` resamples the two stored series together and returns the difference with its bootstrap standard error and its `1 - alpha` interval (95% by default), which is the paired read at one fold. At one fold, or between an evaluation and a refit-cadence twin whose finer folds cover the same rows, `ml_lab.paired` pairs the stored series row by row:
 
 ```python
 from ml_lab import Ledger, paired
