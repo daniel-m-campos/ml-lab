@@ -12,7 +12,7 @@ import pytest
 from ml_lab import cli, mixed, reports, runs, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.stages import Factor
-from tests import clockless, drifting, factored, ruled
+from tests import clockless, drifting, factored, ruled, ruled_fixed
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
@@ -138,6 +138,7 @@ def test_the_series_reads_by_unit_and_gives_back_each_windows_metric(crossed):
         "threshold value",
         "limit",
         "limit value",
+        "scorer_code",
         "net",
     ]
     assert len(frame) == 9 * 2 * 600 and frame["unit"].min() == first
@@ -248,3 +249,45 @@ def test_the_command_line_runs_each_treatment_under_its_own_evaluation(
     factored.ingest(ledger, factored.head(900))
     assert cli.main([*lab, "read", "tests.ruling"]) == 0
     assert "3 windows came after the read." in capsys.readouterr().out
+
+
+def test_a_read_does_not_mix_two_versions_of_the_scorers_code(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    first = ruled.stage(name="first", factors=(ruled.threshold,))
+    stages.register(ledger, first)
+    _run(ledger, first)
+    before = stages.read(ledger, first)
+    corrected = dataclasses.replace(ruled.scorer, metrics=ruled_fixed.totals)
+    again = ruled.stage(
+        name="again",
+        factors=(ruled.threshold,),
+        evaluation=dataclasses.replace(ruled.evaluation, scorer=corrected),
+    )
+    stages.register(ledger, again)
+    report = runs.run(
+        ledger, again.under(again.evaluation), again.evaluation, code_root=REPO
+    )
+    with pytest.raises(Refused, match="2 versions of the scorer's code"):
+        stages.read(ledger, again)
+    assert _run(ledger, again).fits_computed == 0
+    after = stages.read(ledger, again)
+
+    assert report.scores_recorded == 2 and report.fits_computed == 0
+    assert before.scorer_code and after.scorer_code
+    assert before.scorer_code != after.scorer_code
+    held = ledger.sql(
+        "SELECT stage_name, scorer_code FROM event_read WHERE kind = 'stage' "
+        "ORDER BY seq"
+    )
+    assert [(row["stage_name"], row["scorer_code"]) for row in held] == [
+        ("first", before.scorer_code),
+        ("again", after.scorer_code),
+    ]
+    codes = ledger.sql("SELECT DISTINCT scorer_code FROM response_table")
+    assert [row["scorer_code"] for row in codes] == [after.scorer_code]
+    both = ledger.sql("SELECT COUNT(DISTINCT scorer_code) AS n FROM event_score")
+    assert both[0]["n"] == 2
+    assert stages.series(ledger, again)["scorer_code"].unique().to_list() == [
+        after.scorer_code
+    ]

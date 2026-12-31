@@ -297,12 +297,13 @@ def _score(
     scorer_shas = identity.import_shas(scoring, context.root)
     dists = identity.imported_dists(scoring, context.root)
     lock = provenance.lock_text(dists)
+    scorer_keys = identity.code_keys(scoring, context.root)
     score_id = identity.content_hash(
         {
             "evaluation": evaluation.id,
             "pipeline": pipeline.id,
             "predictions": sorted(predictions.values()),
-            "scorer_keys": identity.code_keys(scoring, context.root),
+            "scorer_keys": scorer_keys,
             "env_lock": identity.bytes_hash(lock.encode()),
             "directions": evaluation.scorer.directions,
         }
@@ -368,6 +369,7 @@ def _score(
                 "directions": evaluation.scorer.directions,
                 "series": stored,
                 "scorer_shas": scorer_shas,
+                "scorer_code": identity.content_hash(scorer_keys),
                 "test": evaluation.test,
                 "val": evaluation.val,
             },

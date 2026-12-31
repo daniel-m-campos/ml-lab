@@ -724,6 +724,10 @@ class StageRead:
     scoring : str
         The evaluation id the nominated treatment is scored under: the stage's
         own unless a scorer's factor moved.
+    scorer_code : str | None
+        The key of the scorer's code every score the read took was computed by:
+        a hash over the modules its functions reach. A corrected scorer has
+        another, and a read does not mix two.
     """
 
     stage: str
@@ -746,6 +750,7 @@ class StageRead:
     components: Components | None = None
     missing: tuple[str, ...] = ()
     scoring: str = ""
+    scorer_code: str | None = None
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -1132,6 +1137,14 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             "evaluation; lab run the stage first, or read the stage "
             "on the scores it has when a fit cannot be had: lab read --uneven"
         )
+    codes = sorted({str(s["payload"].get("scorer_code")) for s in scored.values()})
+    if len(codes) > 1:
+        raise Refused(
+            f"stage {stage.name}: its scores were computed by {len(codes)} versions "
+            f"of the scorer's code ({', '.join(codes)}), so their figures do not "
+            "compare. lab run the stage, which scores every treatment by the code "
+            "as it is now"
+        )
     layout = stage.layout
     held = None
     if missing:
@@ -1201,6 +1214,9 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         scoring=dataclasses.replace(
             stage.nominated_under(result.chosen), dataset_id=_on(ledger, evaluation)
         ).id,
+        scorer_code=next(
+            (s["payload"].get("scorer_code") for s in scored.values()), None
+        ),
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
@@ -1733,8 +1749,9 @@ def series(
         ``seed``, ``window`` and ``unit``: the unit's key when the scorer names
         one (``Scorer.unit``), else its position in its window. Then per factor
         ``<factor>``, the level index, and ``<factor> value``, the level in
-        absolute units; then the series columns. A treatment or seed without a
-        score has no rows.
+        absolute units; then ``scorer_code``, the key of the scorer's code the
+        score was computed by, and the series columns. A treatment or seed
+        without a score has no rows.
 
     Raises
     ------
@@ -1783,6 +1800,7 @@ def series(
                             pl.lit(values[name]).alias(f"{name} value"),
                         )
                     ),
+                    pl.lit(score["payload"].get("scorer_code")).alias("scorer_code"),
                     *wanted,
                 )
             )
@@ -2688,6 +2706,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "levels": result.levels,
         "treatment": result.treatment,
         "scoring": result.scoring,
+        "scorer_code": result.scorer_code,
         "components": (
             dataclasses.asdict(result.components) if result.components else None
         ),
@@ -2746,6 +2765,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         levels=body["levels"],
         treatment=body["treatment"],
         scoring=body.get("scoring") or body["evaluation"],
+        scorer_code=body.get("scorer_code"),
         at=event["at"],
         components=(
             Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))

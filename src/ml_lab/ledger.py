@@ -189,7 +189,8 @@ FROM event WHERE type='predictions_computed';
 CREATE VIEW event_score AS SELECT seq, id, at, actor, stream AS evaluation,
   (SELECT json_extract(v.payload,'$.dataset') FROM event v
    WHERE v.type='evaluation_declared' AND v.key = event.stream LIMIT 1) AS dataset,
-  json_extract(payload,'$.pipeline') AS pipeline, json_extract(payload,'$.run') AS run
+  json_extract(payload,'$.pipeline') AS pipeline, json_extract(payload,'$.run') AS run,
+  json_extract(payload,'$.scorer_code') AS scorer_code
 FROM event WHERE type='score_recorded';
 
 CREATE VIEW score_fold AS SELECT e.id AS score, e.stream AS evaluation,
@@ -197,7 +198,8 @@ CREATE VIEW score_fold AS SELECT e.id AS score, e.stream AS evaluation,
   json_extract(f.value,'$.fold') AS fold,
   json_extract(f.value,'$.label') AS label,
   m.key AS metric, m.value AS value,
-  json_extract(e.payload,'$.directions."' || m.key || '"') AS direction
+  json_extract(e.payload,'$.directions."' || m.key || '"') AS direction,
+  json_extract(e.payload,'$.scorer_code') AS scorer_code
 FROM event e, json_each(e.payload,'$.folds') f, json_each(f.value,'$.metrics') m
 WHERE e.type='score_recorded';
 
@@ -377,7 +379,7 @@ WHERE b.type='stage_registered';
 CREATE VIEW response_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
   r.treatment, r.treatment_name,
   r.seed, r.pipeline, r.carried, r.levels, r.said, f.fold, f.label AS window,
-  f.metric, f.value
+  f.metric, f.value, f.scorer_code
 FROM stage_treatment r
 JOIN score_latest l ON l.evaluation = r.evaluation AND l.pipeline = r.pipeline
 JOIN score_fold f ON f.score = l.score;
@@ -396,7 +398,8 @@ CREATE VIEW event_read AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.read.predicted') AS predicted,
   json_extract(payload,'$.read.chosen') AS chosen,
   json_extract(payload,'$.levels') AS levels,
-  json_extract(payload,'$.treatment') AS treatment
+  json_extract(payload,'$.treatment') AS treatment,
+  json_extract(payload,'$.scorer_code') AS scorer_code
 FROM event WHERE type='read_recorded';
 
 CREATE VIEW event_failure AS SELECT seq, id, at, actor, host,
