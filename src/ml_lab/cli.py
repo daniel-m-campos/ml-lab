@@ -230,9 +230,10 @@ def _read(args: argparse.Namespace, ledger: Ledger) -> int:
         print(f"read {stage.name}: {result.read.outcome}")
     else:
         print(f"{stage.name} was read already; printing the recorded read")
-    if any(result.read.chosen.values()):
+    cheap = not stage.exploratory or all(f.scorer for f in stage.factors)
+    if any(result.read.chosen.values()) and cheap:
         _fit_nominated(ledger, stage, result, root)
-    later = stages.forward(ledger, stage)
+    later = None if stage.exploratory else stages.forward(ledger, stage)
     if later is not None:
         print(f"forward read on {len(later.labels)} later windows")
     earlier = _stage(_load(args.earlier), args.earlier) if args.earlier else None
@@ -256,6 +257,8 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     home = next(m for m in modules if _declared(m, "evaluations") is not None)
     root = _code_root(home)
     paired = _paired(home)
+    if not args.dry_run:
+        _refuse_fits(ledger, home, evaluations, root)
     failed: dict[str, str] = {}
     failed_ids: set[str] = set()
     planned: set[str] = set()
@@ -560,6 +563,38 @@ def _paired(module: Any) -> Stage | None:
     return stage
 
 
+def _refuse_fits(
+    ledger: Ledger, module: Any, evaluations: list[Evaluation], root: pathlib.Path
+):
+    """Refuse to run an exploratory stage that would fit a model: it scores fits
+    that exist, and a fit changed since they were made is a search over fits.
+    """
+    stage = getattr(module, "stage", None)
+    declares = hasattr(module, "pipelines") or hasattr(module, "evaluations")
+    if not isinstance(stage, Stage) or declares or not stage.exploratory:
+        return
+    planned: set[str] = set()
+    fits = sum(
+        runs.run(
+            ledger,
+            stage.under(evaluation),
+            evaluation,
+            code_root=root,
+            log=lambda line: None,
+            dry=True,
+            planned=planned,
+        ).fits_computed
+        for evaluation in evaluations
+    )
+    if fits:
+        raise Refused(
+            f"stage {stage.name} is exploratory and this run would fit {fits} "
+            "models. An exploratory stage scores fits that exist; a change to a "
+            "fit's code, data or environment since they were made refits them. "
+            "Run the fits in a deciding stage first"
+        )
+
+
 def _stage(module: Any, spec: str) -> Stage:
     stage = getattr(module, "stage", None)
     if not isinstance(stage, Stage):
@@ -573,7 +608,9 @@ def _fit_nominated(
     """Score the reference and the nominated treatment under the evaluation the
     stage was read on and, when rows were appended since, under the one on the
     longer dataset, which fits only the new windows. When the dataset holds rows
-    back, plan and score the two there, once.
+    back, plan and score the two there, once. An exploratory stage scores what
+    it suggests on the rows it was read on and nothing else: it has no
+    nomination to test.
     """
     base = list(stage.replicates[stage.layout.reference].values())
     moved = list(stage.nominated(result.read.chosen).values())
@@ -583,7 +620,7 @@ def _fit_nominated(
         wanted = [(stage.evaluation, [*base, *moved])]
     read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
     newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
-    for held in dict.fromkeys((read_on, newest)):
+    for held in dict.fromkeys((read_on,) if stage.exploratory else (read_on, newest)):
         for declared, listed in wanted:
             report = runs.run(
                 ledger,
@@ -596,6 +633,8 @@ def _fit_nominated(
                 print(f"lab read: {name} failed: {error}")
             if report.run:
                 print(f"run {report.run}: {_counts(report)}")
+    if stage.exploratory:
+        return
     check = stages.plan_check(ledger, stage)
     if check is None or stages.checked(ledger, stage) is not None:
         return

@@ -140,3 +140,13 @@ def grid_stage(**fields) -> Stage:
         terms="quadratic",
     )
     return dataclasses.replace(base, **fields)
+
+
+def explore(*thresholds: int) -> Stage:
+    """An exploratory stage of the threshold alone, at the given steps from 0.3."""
+    return grid_stage(
+        name="explore",
+        factors=(far,),
+        design=designs.listed([far.column], [[step] for step in thresholds]),
+        exploratory=True,
+    )

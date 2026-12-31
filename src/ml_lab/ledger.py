@@ -362,7 +362,9 @@ CREATE VIEW event_stage AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.design.pairs') AS pairs,
   json_array_length(payload,'$.treatments') AS treatments,
   json_extract(payload,'$.anchors') AS anchors,
-  json_extract(payload,'$.power') AS power
+  json_extract(payload,'$.power') AS power,
+  json_extract(payload,'$.exploratory') AS exploratory,
+  json_extract(payload,'$.explored') AS explored
 FROM event WHERE type='stage_registered';
 
 CREATE VIEW stage_treatment AS SELECT b.id AS stage, b.key AS stage_name,
@@ -374,7 +376,8 @@ CREATE VIEW stage_treatment AS SELECT b.id AS stage, b.key AS stage_name,
   json_extract(r.value,'$.levels') AS levels,
   json_extract(r.value,'$.said') AS said
 FROM event b, json_each(b.payload,'$.treatments') r, json_each(r.value,'$.seeds') s
-WHERE b.type='stage_registered';
+WHERE b.type='stage_registered' AND b.seq = (SELECT MAX(c.seq) FROM event c
+  WHERE c.type='stage_registered' AND c.stream = b.stream AND c.key = b.key);
 
 CREATE VIEW response_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
   r.treatment, r.treatment_name,
@@ -399,7 +402,9 @@ CREATE VIEW event_read AS SELECT seq, id, at, actor, stream AS backbone,
   json_extract(payload,'$.read.chosen') AS chosen,
   json_extract(payload,'$.levels') AS levels,
   json_extract(payload,'$.treatment') AS treatment,
-  json_extract(payload,'$.scorer_code') AS scorer_code
+  json_extract(payload,'$.scorer_code') AS scorer_code,
+  json_extract(payload,'$.exploratory') AS exploratory,
+  json_extract(payload,'$.reads') AS reads
 FROM event WHERE type='read_recorded';
 
 CREATE VIEW event_failure AS SELECT seq, id, at, actor, host,

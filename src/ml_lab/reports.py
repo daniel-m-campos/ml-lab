@@ -216,6 +216,11 @@ def _sections(report: Report) -> list[_Section]:
         sections.append(_held_back(report))
     if report.carried:
         sections.append(_carried(report))
+    if report.registered["exploratory"]:
+        sections = [
+            s if i == 0 or s.title == LOOKS else _reworded(s, _SUGGESTS)
+            for i, s in enumerate(sections)
+        ]
     if report.registered["clock"]:
         return sections
     return [_reworded(section) for section in sections]
@@ -229,14 +234,24 @@ _FOLDS = (
 )
 
 
-def _reworded(section: _Section) -> _Section:
-    """A section of a stage without a clock: its blocks are folds of rows, so the
-    prose and the headers say so. Cells are left as they are, but for a table whose
-    cells are prose.
+_SUGGESTS = (
+    (r"\bNominated\b", "Suggested"),
+    (r"\bnominated\b", "suggested"),
+    (r"\bnomination\b", "suggestion"),
+    (r"\bnominates\b", "suggests"),
+    (r"\bnominate\b", "suggest"),
+)
+LOOKS = "Looks at these days"
+
+
+def _reworded(section: _Section, words: Sequence[tuple[str, str]] = _FOLDS) -> _Section:
+    """A section in other words: by default those of a stage without a clock,
+    whose blocks are folds of rows, so the prose and the headers say so. Cells
+    are left as they are, but for a table whose cells are prose.
     """
 
     def said(text: str) -> str:
-        for pattern, word in _FOLDS:
+        for pattern, word in words:
             text = re.sub(pattern, word, text)
         return text
 
@@ -313,7 +328,20 @@ def _model(model: Mixed) -> _Section:
 def _outcome(report: Report) -> _Section:
     held, rule = report.result, report.registered["rule"]
     days = sum(held.days)
-    if held.read.nominated:
+    if held.exploratory:
+        would = "would nominate" if held.read.nominated else "would not nominate"
+        lead = (
+            f"An exploratory stage: this is read {held.reads} of it, and these "
+            f"{days} days in {len(held.days)} windows have now been read "
+            f"{held.looks} {'time' if held.looks == 1 else 'times'}. Its rule "
+            f"{would}: the statistic sits above {held.read.share:.0%} of its "
+            f"null, and the bar is {rule['bar']:.0%}. The stage decides nothing. "
+            "What it points to was chosen on these windows and looks better on "
+            "them than it is, so it enters a deciding stage as a treatment beside "
+            "the reference, and that stage's check on later windows or on "
+            "held-back rows is its test."
+        )
+    elif held.read.nominated:
         lead = (
             f"Nominated on all days. The treatment below was chosen and judged "
             f"on the same {days} days in {len(held.days)} windows, so nothing here "
@@ -327,6 +355,25 @@ def _outcome(report: Report) -> _Section:
         )
     asked = f"Question: {report.registered['question']}"
     text = [asked, lead]
+    for found in report.registered["explored"]:
+        part = {
+            "reference": "this stage's reference",
+            "treatment": "a treatment of this stage",
+            "factor": "a factor of this stage",
+        }[found["as"]]
+        text.append(
+            f"The exploratory stage {found['stage']} read these same windows "
+            f"and pointed to {part}. A level chosen on these windows looks better "
+            "on them than it is, so this read does not confirm it. It counts as "
+            "confirmed only after a check on later windows or on held-back rows"
+            + (
+                ", and none is coming for it here: a reference is what the check "
+                "compares against, not what it tests. Enter the level as a "
+                "treatment beside the earlier reference to have it tested."
+                if found["as"] == "reference"
+                else "."
+            )
+        )
     if held.missing:
         fits = sum(len(t["seeds"]) for t in report.registered["treatments"])
         text.append(
@@ -828,7 +875,7 @@ def _looks(report: Report) -> _Section:
         for look in past
     ]
     return _Section(
-        "Looks at these days",
+        LOOKS,
         text,
         [_Table(["stage", "read on", "by", "bar", "outcome"], rows)],
     )

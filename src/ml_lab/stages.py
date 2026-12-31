@@ -335,6 +335,14 @@ class Stage:
         ``ml_lab.terms.model`` takes them: ``"main"`` for a screen,
         ``"interactions"`` to add every two-factor interaction, ``"quadratic"`` to
         add the squared term of every numeric factor.
+    exploratory : bool
+        Whether the stage explores and decides nothing. It may be registered
+        again with treatments added and read again, each read counted as a look
+        at its folds. It is allowed only where it fits nothing: every pipeline
+        has its fits on these folds, so a treatment costs a score. What it
+        suggests is chosen on these folds and tested by none of them: it enters
+        a deciding stage as a treatment, and that stage's check on later windows
+        or held-back rows tests it.
     """
 
     name: str
@@ -357,6 +365,7 @@ class Stage:
     real: int = 1
     terms: str = MAIN
     correlation: float | None = None
+    exploratory: bool = False
 
     @property
     def layout(self) -> Design:
@@ -737,6 +746,14 @@ class StageRead:
         For each factor with more than three levels, each level's response less
         the reference level's, averaged over the treatments run at each: what
         the fitted terms are checked against where an effect levels off.
+    exploratory : bool
+        Whether the stage explores: its read suggests and nominates nothing.
+    reads : int
+        Which read of the stage this is; past 1 only for an exploratory stage,
+        which is read once per registration.
+    suggested : str
+        The scorer setting of the treatment the read chose, as
+        ``scoring_id`` names it, whichever dataset it is scored on.
     scorer_code : str | None
         The key of the scorer's code every score the read took was computed by:
         a hash over the modules its functions reach. A corrected scorer has
@@ -765,6 +782,9 @@ class StageRead:
     scoring: str = ""
     scorer_code: str | None = None
     means: tuple[Effect, ...] = ()
+    exploratory: bool = False
+    reads: int = 1
+    suggested: str = ""
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -776,6 +796,8 @@ SPLITS = 200
 """The most ways the reference's seeds are split in two by ``same_recipe``."""
 """The fold counts a stage without a clock is shown its power at."""
 HELD_BACK = "held-back"
+EXPLORED = "explored: the rule would nominate"
+EXPLORED_NOTHING = "explored: the rule would not nominate"
 TAIL_DRAWS = 25
 """The resamples a held-back check keeps in each tail of its interval, at least."""
 PESSIMISTIC = 0.3
@@ -832,7 +854,8 @@ def register(ledger: Ledger, stage: Stage) -> str:
     evaluation = _resolved(ledger, stage.evaluation)
     _refuse_declaration(stage)
     backbone = _backbone(ledger, evaluation)
-    if ledger.events(type=Event.STAGE, stream=backbone, key=stage.name):
+    found = ledger.events(type=Event.STAGE, stream=backbone, key=stage.name)
+    if found and not _grown(found[-1]["payload"], stage):
         return _registered(ledger, stage)["id"]
     layout = stage.layout
     labels, days = _windows(ledger, evaluation)
@@ -921,6 +944,13 @@ def register(ledger: Ledger, stage: Stage) -> str:
             "treatments an earlier stage registered are carried, and these are in none"
         )
     settled = _fitted_already(ledger, evaluation, earlier, stage.pipelines)
+    if stage.exploratory and (not settled or stage.anchors):
+        raise Refused(
+            f"stage {stage.name}: an exploratory stage fits nothing, so every "
+            "pipeline of it has a score on these folds already and it names no "
+            "anchor to fit again. Fit its pipelines in a deciding stage, or lab run "
+            "the reference under the stage's evaluation, then register it"
+        )
     if earlier and not stage.anchors and not settled:
         raise Refused(
             f"stage {stage.name}: the backbone has {len(earlier)} earlier stages "
@@ -940,6 +970,8 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "question": stage.question,
         "evaluation": evaluation.id,
         "scoring": scoring_id(evaluation),
+        "exploratory": stage.exploratory,
+        "explored": _explored(ledger, backbone, stage),
         "reference": stage.reference.id,
         "deciding": stage.deciding,
         "responses": [dataclasses.asdict(r) for r in stage.responses],
@@ -1187,6 +1219,10 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         result = dataclasses.replace(
             result, outcome=result.outcome.replace("all days", "all rows")
         )
+    if payload["exploratory"]:
+        result = dataclasses.replace(
+            result, outcome=EXPLORED if result.nominated else EXPLORED_NOTHING
+        )
     fixed = tuple(r.metric for r in stage.responses if r.fixed)
     means = {m: _seed_mean(t) for m, t in tables.items()}
     free = {m: t for m, t in means.items() if m not in fixed}
@@ -1238,6 +1274,9 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             directions.get(stage.deciding, "max"),
             held,
         ),
+        exploratory=payload["exploratory"],
+        reads=1 + sum(e["payload"]["name"] == stage.name for e in earlier),
+        suggested=scoring_id(stage.nominated_under(result.chosen)),
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
@@ -1310,6 +1349,7 @@ def forward(ledger: Ledger, stage: Stage) -> Forward | None:
     Refused
         When the stage is not registered.
     """
+    _refuse_exploratory(stage, "a forward read")
     result = recorded(ledger, stage)
     if result is None or not any(result.read.chosen.values()):
         return None
@@ -1429,6 +1469,7 @@ def plan_check(
         scorer's factor moved; None when the stage is not read, nominated
         nothing, or its dataset holds no rows back.
     """
+    _refuse_exploratory(stage, "a check on the held-back rows")
     result = recorded(ledger, stage)
     evaluation = check_evaluation(ledger, stage)
     if result is None or evaluation is None or not any(result.read.chosen.values()):
@@ -1475,6 +1516,7 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
     Refused
         When the stage is not registered.
     """
+    _refuse_exploratory(stage, "a check on the held-back rows")
     kept = checked(ledger, stage)
     if kept is not None:
         return kept
@@ -2323,6 +2365,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
     return {
         "question": stage.question,
         "evaluation": scoring_id(stage.evaluation),
+        "exploratory": stage.exploratory,
         "reference": stage.reference.id,
         "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": [layout.levels.tolist(), layout.reference],
@@ -2350,6 +2393,7 @@ def _committed(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "question": payload["question"],
         "evaluation": payload["scoring"],
+        "exploratory": payload["exploratory"],
         "reference": payload["reference"],
         "factors": payload["factors"],
         "design": [payload["design"]["levels"], payload["design"]["reference"]],
@@ -2383,6 +2427,87 @@ def _scores(
         )
         for row in rows:
             out[row["pipeline"]] = ledger.event(Event.SCORE, row["score"])
+    return out
+
+
+def _refuse_exploratory(stage: Stage, what: str):
+    if stage.exploratory:
+        raise Refused(
+            f"stage {stage.name} is exploratory and has no nomination for {what} "
+            "to test. Carry what it suggests into a deciding stage, as a treatment "
+            "beside the reference; that stage's check tests it"
+        )
+
+
+def _identities(stage: Stage) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
+    """Per treatment of a stage, what tells it from another: its scorer setting
+    and its pipeline per seed.
+    """
+    return [
+        (scoring_id(scoring), tuple(sorted((str(s), p.id) for s, p in row.items())))
+        for scoring, row in zip(stage.scorings, stage.replicates, strict=True)
+    ]
+
+
+def _grown(payload: dict[str, Any], stage: Stage) -> bool:
+    """Whether a stage is an exploratory one registered again with treatments
+    added: the same stage in everything but its design. False for any other
+    stage, which ``_registered`` holds to its registration.
+
+    Raises
+    ------
+    Refused
+        When a treatment the stage registered is gone.
+    """
+    if not (stage.exploratory and payload.get("exploratory")):
+        return False
+    was, now = _committed(payload), _declared(stage)
+    grows = ("factors", "design", "treatments")
+    if any(was[part] != now[part] for part in now if part not in grows):
+        return False
+    before = {
+        (t.get("scoring"), tuple(sorted(t["seeds"].items())))
+        for t in payload["treatments"]
+    }
+    after = set(_identities(stage))
+    if before == after:
+        return False
+    if not before <= after:
+        raise Refused(
+            f"stage {stage.name}: an exploratory stage grows. Registered again it "
+            f"holds every treatment it had, and {len(before - after)} are gone"
+        )
+    return True
+
+
+def _explored(ledger: Ledger, backbone: str, stage: Stage) -> list[dict[str, str]]:
+    """The exploratory stages on these folds whose last read suggested a
+    treatment this stage holds, each with the part it plays here: the reference,
+    or a treatment beside it. A level chosen on these folds looks better on them
+    than it is, so a deciding stage records where its levels came from.
+    """
+    if stage.exploratory:
+        return []
+    last: dict[str, dict[str, Any]] = {}
+    for event in _reads(ledger, backbone):
+        if event["payload"].get("exploratory"):
+            last[event["payload"]["name"]] = event["payload"]
+    reference = (scoring_id(stage.evaluation), stage.reference.id)
+    held = {
+        (scoring_id(scoring), pipeline.id)
+        for scoring, pipeline in zip(stage.scorings, stage.treatments, strict=True)
+    }
+    named = {name for factor in stage.factors for name in factor.because}
+    out = []
+    for name, read in last.items():
+        key = (read["suggested"], read["treatment"])
+        moved = any(read["read"]["chosen"].values())
+        if moved and key == reference:
+            out.append({"stage": name, "as": "reference"})
+        elif moved and key in held:
+            out.append({"stage": name, "as": "treatment"})
+        elif name in named:
+            out.append({"stage": name, "as": "factor"})
     return out
 
 
@@ -2766,6 +2891,9 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "scoring": result.scoring,
         "scorer_code": result.scorer_code,
         "means": [_effect_out(e) for e in result.means],
+        "exploratory": result.exploratory,
+        "reads": result.reads,
+        "suggested": result.suggested,
         "components": (
             dataclasses.asdict(result.components) if result.components else None
         ),
@@ -2826,6 +2954,9 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         scoring=body.get("scoring") or body["evaluation"],
         scorer_code=body.get("scorer_code"),
         means=tuple(_effect_in(e) for e in body.get("means", [])),
+        exploratory=body.get("exploratory", False),
+        reads=body.get("reads", 1),
+        suggested=body.get("suggested", ""),
         at=event["at"],
         components=(
             Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))

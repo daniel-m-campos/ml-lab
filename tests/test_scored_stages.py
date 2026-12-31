@@ -10,9 +10,9 @@ import polars as pl
 import pytest
 
 from ml_lab import cli, mixed, reports, runs, stages
-from ml_lab.ledger import Ledger, Refused
+from ml_lab.ledger import Ledger, Refused, note
 from ml_lab.stages import Factor
-from tests import clockless, drifting, factored, ruled, ruled_fixed
+from tests import clockless, drifting, exploring, factored, ruled, ruled_fixed
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
@@ -326,3 +326,147 @@ def test_register_refuses_a_grids_factor_without_steps(tmp_path):
 
     with pytest.raises(Refused, match="declared by a centre and a step"):
         stages.register(ledger, factored.stage(factors=(loose, factored.skip)))
+
+
+# Exploratory stages =================================================================
+
+
+@pytest.fixture
+def fitted(tmp_path) -> Ledger:
+    """A ledger whose reference is fitted: one deciding stage, run and read."""
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    first = ruled.stage(name="first", factors=(ruled.threshold,))
+    stages.register(ledger, first)
+    _run(ledger, first)
+    stages.read(ledger, first)
+    return ledger
+
+
+def test_an_exploratory_stage_grows_and_each_read_of_it_is_a_look(fitted):
+    ledger = fitted
+    narrow, wider = ruled.explore(-1, 1), ruled.explore(-2, -1, 1, 2)
+
+    stages.register(ledger, narrow)
+    assert _run(ledger, narrow).fits_computed == 0
+    once = stages.read(ledger, narrow)
+    with pytest.raises(Refused, match="was read already"):
+        stages.read(ledger, narrow)
+    stages.register(ledger, wider)
+    assert _run(ledger, wider).fits_computed == 0
+    twice = stages.read(ledger, wider)
+    text = reports.report(ledger, wider, model=False).markdown()
+
+    assert (once.reads, once.looks) == (1, 2) and (twice.reads, twice.looks) == (2, 3)
+    assert once.exploratory and once.read.outcome.startswith("explored: the rule")
+    assert twice.read.chosen == {"threshold": 1} and len(twice.means) == 4
+    rows = ledger.sql(
+        "SELECT stage_name, exploratory, reads, looks FROM event_read "
+        "WHERE kind = 'stage' ORDER BY seq"
+    )
+    assert [tuple(row[k] for k in row.keys()) for row in rows] == [
+        ("first", 0, 1, 1),
+        ("explore", 1, 1, 2),
+        ("explore", 1, 2, 3),
+    ]
+    held = ledger.sql(
+        "SELECT COUNT(DISTINCT treatment) AS n FROM response_table "
+        "WHERE stage_name = 'explore'"
+    )
+    assert held[0]["n"] == 5
+    assert "An exploratory stage: this is read 2 of it" in text
+    assert "have now been read 3 times" in text and "The stage decides nothing." in text
+    assert "## The suggestion" in text and "| factor | reference | suggested |" in text
+    assert "nominated on all days" in text.split("## Looks at these days")[1]
+
+
+def test_what_an_exploratory_stage_suggests_is_not_tested_on_its_own_evidence(fitted):
+    ledger = fitted
+    stage = ruled.explore(-1, 1)
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+    stages.read(ledger, stage)
+
+    for check in (stages.forward, stages.plan_check, stages.held_back):
+        with pytest.raises(Refused, match="is exploratory and has no nomination"):
+            check(ledger, stage)
+    with pytest.raises(Refused, match="every treatment it had, and 1 are gone"):
+        stages.register(ledger, ruled.explore(1, 2))
+    with pytest.raises(Refused, match="declares other question"):
+        stages.register(
+            ledger, dataclasses.replace(ruled.explore(-1, 1, 2), question="other?")
+        )
+
+
+def test_an_exploratory_stage_is_refused_where_it_would_fit(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+
+    with pytest.raises(Refused, match="an exploratory stage fits nothing"):
+        stages.register(ledger, ruled.explore(-1, 1))
+    with pytest.raises(Refused, match="an exploratory stage fits nothing"):
+        stages.register(ledger, ruled.stage(name="fits", exploratory=True))
+
+
+def test_a_deciding_stage_says_where_an_explored_level_came_from(fitted):
+    ledger = fitted
+    explore = ruled.explore(-1, 1)
+    stages.register(ledger, explore)
+    _run(ledger, explore)
+    suggested = stages.read(ledger, explore)
+    step = dataclasses.replace(ruled.far, grid=False)
+    confirm = ruled.grid_stage(
+        name="confirm", factors=(step,), design=None, terms="main"
+    )
+    moved = dataclasses.replace(
+        ruled.wide, scorer_params=ruled.Rules(threshold=0.4), name="moved"
+    )
+    centred = dataclasses.replace(step, centre=0.4)
+    recentred = dataclasses.replace(
+        confirm, name="recentred", evaluation=moved, factors=(centred,)
+    )
+
+    stages.register(ledger, confirm)
+    stages.register(ledger, recentred)
+    _run(ledger, confirm)
+    stages.read(ledger, confirm)
+    text = reports.report(ledger, confirm, model=False).markdown()
+
+    assert suggested.read.chosen == {"threshold": 1}
+    assert stages.registration(ledger, confirm)["explored"] == [
+        {"stage": "explore", "as": "treatment"}
+    ]
+    assert stages.registration(ledger, recentred)["explored"] == [
+        {"stage": "explore", "as": "reference"}
+    ]
+    assert "The exploratory stage explore read these same windows" in text
+    assert "pointed to a treatment of this stage" in text
+    assert "confirmed only after a check on later windows or on held-back rows." in text
+
+
+def test_the_command_line_reads_an_exploratory_stage_and_will_not_fit_for_it(
+    tmp_path, capsys
+):
+    root = tmp_path / "ml-lab"
+    ledger = Ledger(root)
+    factored.ingest(ledger)
+    lab = ["--root", str(root)]
+    for verb in ("register", "run", "read"):
+        assert cli.main([*lab, verb, "tests.ruling"]) == 0
+    capsys.readouterr()
+
+    assert cli.main([*lab, "register", "tests.exploring"]) == 0
+    assert cli.main([*lab, "run", "tests.exploring"]) == 0
+    assert "fits 0" in capsys.readouterr().out
+    assert cli.main([*lab, "read", "tests.exploring"]) == 0
+    out = capsys.readouterr().out
+    assert "read explore: explored: the rule would" in out
+    assert "An exploratory stage: this is read 1 of it" in out
+    assert cli.main([*lab, "read", "tests.exploring"]) == 0
+    assert "explore was read already" in capsys.readouterr().out
+    assert len(ledger.sql("SELECT * FROM event_read WHERE kind = 'forward'")) == 0
+
+    about = [p.id for p in exploring.stage.pipelines]
+    note(ledger, "a bad machine", about=about, tag="retract")
+    assert cli.main([*lab, "run", "tests.exploring"]) == 1
+    assert "is exploratory and this run would fit 20 models" in capsys.readouterr().err
