@@ -101,6 +101,10 @@ class Factor:
     at : Callable[[float], Pipeline] | None
         In place of ``field``, a function from a value to the pipeline at it, for
         a factor that moves several fields; ``at(centre)`` must be the reference.
+    grid : bool
+        Whether a level index counts steps from the centre, any whole number of
+        them, in place of the low, high and axial levels: a factor of a grid,
+        which ``ml_lab.designs.listed`` and ``grid`` lay out.
     scorer_field : str | None
         In place of ``field``, the field of the evaluation's ``scorer_params`` the
         factor moves: a rule of the scorer, not of the pipeline. The pipeline is
@@ -133,6 +137,7 @@ class Factor:
     axial: float = 1.0
     at: Callable[[float], Pipeline] | None = None
     scorer_field: str | None = None
+    grid: bool = False
 
     @property
     def scorer(self) -> bool:
@@ -155,7 +160,8 @@ class Factor:
             self.numeric,
             max(len(self.options), 1),
             self.whole,
-            self.axial if self.stepped else 1.0,
+            self.axial if self.stepped and not self.grid else 1.0,
+            self.grid,
         )
 
     @property
@@ -165,7 +171,8 @@ class Factor:
 
     def value(self, level: int) -> float | int:
         """A stepped factor's value at a level index: -1 and 1 a step from the
-        centre, -2 and 2 its axial treatments.
+        centre, -2 and 2 its axial treatments; for a grid's factor, the index is
+        the count of steps.
 
         Raises
         ------
@@ -178,7 +185,9 @@ class Factor:
                 f"factor {self.name} has a level only where it was given a "
                 "pipeline; declare it with field, centre and step to build others"
             )
-        steps = float(np.sign(level) * self.axial) if abs(level) == 2 else float(level)
+        steps = float(level)
+        if abs(level) == 2 and not self.grid:
+            steps = float(np.sign(level) * self.axial)
         if self.scale == "log":
             value = self.centre * self.step**steps
         else:
@@ -724,6 +733,10 @@ class StageRead:
     scoring : str
         The evaluation id the nominated treatment is scored under: the stage's
         own unless a scorer's factor moved.
+    means : tuple[Effect, ...]
+        For each factor with more than three levels, each level's response less
+        the reference level's, averaged over the treatments run at each: what
+        the fitted terms are checked against where an effect levels off.
     scorer_code : str | None
         The key of the scorer's code every score the read took was computed by:
         a hash over the modules its functions reach. A corrected scorer has
@@ -751,6 +764,7 @@ class StageRead:
     missing: tuple[str, ...] = ()
     scoring: str = ""
     scorer_code: str | None = None
+    means: tuple[Effect, ...] = ()
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -1216,6 +1230,13 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         ).id,
         scorer_code=next(
             (s["payload"].get("scorer_code") for s in scored.values()), None
+        ),
+        means=_level_means(
+            layout,
+            means[stage.deciding],
+            days,
+            directions.get(stage.deciding, "max"),
+            held,
         ),
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
@@ -1887,7 +1908,7 @@ def seed_spread(seed_sd: float, stage: Stage) -> float:
         The floor, for the factor kind with the larger one.
     """
     layout = stage.layout
-    treatments = len(layout.signs)
+    treatments = len(layout.signs) or len(layout.levels)
     seeds = max(len(stage.seeds), 1) if stage.seeded else 1
     numeric = seed_sd / np.sqrt(treatments * seeds)
     least = min(
@@ -1941,6 +1962,11 @@ def _refuse_declaration(stage: Stage):
                 f"factor {factor.name}: a scorer's factor is declared by "
                 "scorer_field, centre and step, and is never a whole-plot factor, "
                 "since changing it fits nothing"
+            )
+        if factor.grid and not factor.stepped:
+            raise Refused(
+                f"factor {factor.name}: a grid's factor is declared by a centre and "
+                "a step, so that a level can sit any number of steps away"
             )
         if factor.stepped:
             _refuse_steps(stage, factor)
@@ -2171,6 +2197,7 @@ def _factor_payload(stage: Stage, factor: Factor) -> dict[str, Any]:
         "numeric": factor.numeric,
         "whole": factor.whole,
         "scorer": factor.scorer,
+        "grid": factor.grid,
         "because": list(factor.because),
         "fields": fields,
         "reference": before,
@@ -2591,6 +2618,8 @@ def _step(factor: dict[str, Any]) -> float | None:
     if len(factor["fields"]) != 1:
         return None
     field = factor["fields"][0]
+    if "1" not in factor["levels"]:
+        return None
     high, centre = factor["levels"]["1"].get(field), factor["reference"].get(field)
     numbers = all(
         isinstance(v, (int, float)) and not isinstance(v, bool) for v in (high, centre)
@@ -2606,6 +2635,35 @@ def _components(design: Design, table: np.ndarray, terms: str) -> Components | N
         return reads.components(design, table, terms)
     except Refused:
         return None
+
+
+def _level_means(
+    design: Design,
+    values: np.ndarray,
+    days: Sequence[float],
+    direction: str,
+    held: np.ndarray | None,
+) -> tuple[Effect, ...]:
+    """Per factor with more than three levels, each level's response less the
+    reference level's in each window, averaged over the treatments that have a
+    response at each, signed so that positive is better.
+    """
+    kept = np.ones(len(values), dtype=bool) if held is None else held
+    signed = values if direction == "max" else -values
+    out = []
+    for j, column in enumerate(design.columns):
+        levels = design.levels[:, j]
+        found = sorted(set(levels[kept].tolist()))
+        if len(found) <= 3 or 0 not in found:
+            continue
+        base = signed[kept & (levels == 0)].mean(axis=0)
+        for level in found:
+            if level:
+                gap = signed[kept & (levels == level)].mean(axis=0) - base
+                out.append(
+                    dataclasses.replace(_weighted(column.name, gap, days), level=level)
+                )
+    return tuple(out)
 
 
 def _seed_mean(table: np.ndarray) -> np.ndarray:
@@ -2707,6 +2765,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "treatment": result.treatment,
         "scoring": result.scoring,
         "scorer_code": result.scorer_code,
+        "means": [_effect_out(e) for e in result.means],
         "components": (
             dataclasses.asdict(result.components) if result.components else None
         ),
@@ -2766,6 +2825,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         treatment=body["treatment"],
         scoring=body.get("scoring") or body["evaluation"],
         scorer_code=body.get("scorer_code"),
+        means=tuple(_effect_in(e) for e in body.get("means", [])),
         at=event["at"],
         components=(
             Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))

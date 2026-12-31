@@ -60,6 +60,10 @@ class Column:
         How far a numeric factor's axial treatments sit from the reference, in
         steps. At 1 they are its low and high levels; past 1 they are level
         indices -2 and 2.
+    grid : bool
+        Whether a numeric factor's level index counts steps from the reference,
+        any whole number of them: the levels of a grid, which ``listed`` and
+        ``grid`` lay out. It has no axial treatments.
     """
 
     name: str
@@ -67,6 +71,7 @@ class Column:
     options: int = 1
     whole: bool = False
     axial: float = 1.0
+    grid: bool = False
 
     @property
     def width(self) -> int:
@@ -111,7 +116,8 @@ class Design:
         for a full factorial and for a design made by augmenting another.
     extra : np.ndarray | None
         Treatments beside the factorial ones, as level indices: the axial
-        treatments ``composite`` adds.
+        treatments ``composite`` adds, or every treatment of a design given as a
+        list, which has no factorial ones.
     """
 
     columns: tuple[Column, ...]
@@ -133,6 +139,14 @@ class Design:
             out[:, j] = _decode(column, part)
             at += column.width
         return out
+
+    @property
+    def listed(self) -> bool:
+        """Whether the design was given as a list of treatments, not laid out as
+        a two-level fraction: its terms are separated by least squares on the
+        treatments it holds, and it has no alias structure to report.
+        """
+        return len(self.signs) == 0
 
     @property
     def centre(self) -> bool:
@@ -173,6 +187,8 @@ class Design:
             When two effects overlap in part: neither separable nor sharing one
             contrast. A regular fraction and its fold-overs never do.
         """
+        if self.listed:
+            return Aliases({}, (), 0)
         names = _column_names(self.columns)
         owner = [c.name for c in self.columns for _ in range(c.width)]
         terms: dict[str, np.ndarray] = {}
@@ -224,10 +240,15 @@ class Design:
     def markdown(self) -> str:
         """The treatments and the alias report as a markdown section."""
         aliases = self.aliases()
-        said = {2: "II", 3: "III", 4: "IV", 5: "V or higher"}[aliases.resolution]
+        said = {
+            0: "as listed",
+            2: "resolution II",
+            3: "resolution III",
+            4: "resolution IV",
+            5: "resolution V or higher",
+        }[aliases.resolution]
         lines = [
-            f"{len(self.levels)} treatments over {len(self.columns)} factors, "
-            f"resolution {said}."
+            f"{len(self.levels)} treatments over {len(self.columns)} factors, {said}."
         ]
         if self.generators:
             lines.append("Generators: " + ", ".join(self.generators) + ".")
@@ -347,6 +368,11 @@ def fold_over(design: Design, factor: str | None = None) -> Design:
     Refused
         When ``factor`` is not in the design.
     """
+    if design.listed:
+        raise Refused(
+            "fold_over augments a two-level fraction; a listed design is augmented by "
+            "listing more treatments"
+        )
     flip = np.ones(design.signs.shape[1], dtype=np.int8)
     if factor is None:
         flip[:] = -1
@@ -388,6 +414,11 @@ def add_factor(design: Design, column: Column) -> Design:
         When the factor is numeric, has more than one option, or is already in the
         design.
     """
+    if design.listed:
+        raise Refused(
+            "add_factor augments a two-level fraction; a listed design is augmented by "
+            "listing more treatments"
+        )
     if column.numeric or column.options != 1 or column.name in design.factors:
         raise Refused(
             f"add_factor takes a new categorical factor with one option; got "
@@ -397,6 +428,89 @@ def add_factor(design: Design, column: Column) -> Design:
     new = np.repeat(np.array([-1, 1], dtype=np.int8), n)[:, None]
     signs = np.hstack([np.vstack([design.signs, design.signs]), new])
     return Design((*design.columns, column), signs)
+
+
+def listed(columns: Sequence[Column], rows: Sequence[Sequence[int]]) -> Design:
+    """A design given as a list of treatments, each a level index per factor.
+
+    A two-level fraction reads at most three levels of a factor. A list holds any
+    treatments: a full grid, a path of steps along a gradient, a grid with more
+    treatments added. A numeric factor whose column is a ``grid`` takes any whole
+    number of steps from the reference as its level index; another numeric factor
+    takes -1 and 1 (and -2 and 2 for its axial treatments), and a categorical one
+    its options. The read fits the stage's terms to the list by least squares in
+    each block and refuses terms the list cannot separate.
+
+    Parameters
+    ----------
+    columns : Sequence[Column]
+        The factors.
+    rows : Sequence[Sequence[int]]
+        The treatments. The reference, every factor at 0, is a treatment whether
+        listed or not.
+
+    Returns
+    -------
+    Design
+        The reference first, then the treatments in the order given.
+
+    Raises
+    ------
+    Refused
+        When a row is not one level per factor, a level is outside its factor's
+        range, a treatment is listed twice, or the list holds no treatment beside
+        the reference.
+    """
+    columns = tuple(columns)
+    _refuse_columns(columns)
+    table = np.asarray(rows)
+    if table.ndim != 2 or table.shape[1] != len(columns) or table.dtype.kind != "i":
+        raise Refused(
+            f"a listed design takes whole level indices, one per factor of "
+            f"{[c.name for c in columns]} in each row"
+        )
+    for j, column in enumerate(columns):
+        held = table[:, j]
+        low, high = (-2, 2) if column.numeric else (0, column.options)
+        if column.numeric and column.grid:
+            low, high = -100, 100
+        if held.min() < low or held.max() > high:
+            raise Refused(
+                f"factor {column.name}: its level indices run from {low} to {high}"
+                f"; got {sorted(set(held.tolist()))}"
+                + (
+                    ""
+                    if not column.numeric or column.grid
+                    else "; a grid's column takes any whole number of steps"
+                )
+            )
+    if len({tuple(row) for row in table.tolist()}) < len(table):
+        raise Refused("a listed design holds each treatment once")
+    kept = table[(table != 0).any(axis=1)].astype(np.int8)
+    if not len(kept):
+        raise Refused("a listed design holds a treatment beside the reference")
+    width = sum(c.width for c in columns)
+    return Design(columns, np.zeros((0, width), dtype=np.int8), extra=kept)
+
+
+def grid(columns: Sequence[Column], levels: Sequence[Sequence[int]]) -> Design:
+    """Every combination of the level indices given per factor, as a listed design.
+
+    Examples
+    --------
+    >>> a = Column("a", numeric=True, grid=True)
+    >>> b = Column("b", numeric=True, grid=True)
+    >>> len(grid([a, b], [range(-3, 4), range(-2, 3)]).levels)
+    35
+
+    Raises
+    ------
+    Refused
+        As ``listed`` refuses, or when the levels are not one list per factor.
+    """
+    if len(levels) != len(tuple(columns)):
+        raise Refused("a grid takes one list of level indices per factor")
+    return listed(columns, list(itertools.product(*(list(held) for held in levels))))
 
 
 def composite(design: Design) -> Design:
@@ -426,6 +540,8 @@ def composite(design: Design) -> Design:
         When the design has no numeric factor or already has extra treatments.
     """
     numeric = [j for j, column in enumerate(design.columns) if column.numeric]
+    if any(column.grid for column in design.columns):
+        raise Refused("a grid's factor has no axial treatments; list its levels")
     if not numeric or design.extra is not None:
         raise Refused(
             "composite adds axial treatments once, to a design with a numeric "
@@ -581,6 +697,9 @@ def _factor(term: str) -> str:
 
 
 def _cell(column: Column, value: int) -> str:
+    if column.numeric and column.grid:
+        return "centre" if value == 0 else f"{int(value):+d}"
     if column.numeric:
-        return {-1: "low", 0: "centre", 1: "high"}[int(value)]
+        said = {-2: "axial low", -1: "low", 0: "centre", 1: "high", 2: "axial high"}
+        return said[int(value)]
     return "reference" if value == 0 else f"option {int(value)}"

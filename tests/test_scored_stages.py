@@ -291,3 +291,38 @@ def test_a_read_does_not_mix_two_versions_of_the_scorers_code(tmp_path):
     assert stages.series(ledger, again)["scorer_code"].unique().to_list() == [
         after.scorer_code
     ]
+
+
+def test_a_grid_of_the_scorers_rules_is_read_with_its_level_means(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    stage = ruled.grid_stage()
+    stages.register(ledger, stage)
+    report = _run(ledger, stage)
+    result = stages.read(ledger, stage)
+
+    text = reports.report(ledger, stage, model=False).markdown()
+    listed = stages.registration(ledger, stage)
+    means = {mean.level: mean for mean in result.means}
+
+    assert len(listed["treatments"]) == 15 and listed["design"]["resolution"] == 0
+    assert report.fits_computed == 2 * len(listed["windows"])
+    assert result.read.nominated and result.read.chosen["threshold"] > 0
+    assert sorted(means) == [-2, -1, 1, 2] and means[-2].mean < means[-1].mean < 0
+    assert {e.factor for e in result.read.interactions} >= {"threshold^2"}
+    assert "given as a list and fitted by least squares" in text
+    assert "| factor | level | gain over the reference level | se | t |" in text
+    assert "| threshold | 0.1 |" in text and "| threshold | 0.5 |" in text
+    frame = mixed.table(ledger, stage)
+    assert sorted(frame["threshold value"].unique().to_list()) == pytest.approx(
+        [0.1, 0.2, 0.3, 0.4, 0.5]
+    )
+
+
+def test_register_refuses_a_grids_factor_without_steps(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    loose = dataclasses.replace(factored.jitter, grid=True)
+
+    with pytest.raises(Refused, match="declared by a centre and a step"):
+        stages.register(ledger, factored.stage(factors=(loose, factored.skip)))

@@ -5,7 +5,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from ml_lab.designs import Column, add_factor, added, fold_over, fraction
+from ml_lab.designs import (
+    Column,
+    add_factor,
+    added,
+    composite,
+    fold_over,
+    fraction,
+    grid,
+    listed,
+)
 from ml_lab.identity import Refused
 
 
@@ -150,3 +159,54 @@ def test_runs_that_are_no_regular_fraction_have_no_alias_report():
 
     with pytest.raises(Refused, match="overlap in part"):
         ragged.aliases()
+
+
+# Designs given as a list ============================================================
+
+
+def _steps(names: str) -> list[Column]:
+    return [Column(name, numeric=True, grid=True) for name in names]
+
+
+def test_a_grid_holds_every_combination_with_the_reference_first():
+    design = grid([*_steps("ab"), Column("c")], [range(-3, 4), range(-2, 3), (0, 1)])
+
+    assert design.listed and len(design.levels) == 7 * 5 * 2
+    assert design.reference == 0 and not design.levels[0].any()
+    assert sorted(set(design.levels[:, 0].tolist())) == [-3, -2, -1, 0, 1, 2, 3]
+    assert design.aliases().resolution == 0 and design.generators == ()
+    assert "70 treatments over 3 factors, as listed." in design.markdown()
+    assert "| +3 | -2 | option 1 |" in design.markdown()
+
+
+def test_a_list_takes_any_treatments_and_adds_the_reference():
+    design = listed(_steps("ab"), [[1, 0], [2, 1], [3, 1], [3, 2]])
+
+    assert design.levels.tolist() == [[0, 0], [1, 0], [2, 1], [3, 1], [3, 2]]
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows", "message"),
+    [
+        (_steps("ab"), [[1, 0], [1, 0]], "each treatment once"),
+        (_steps("ab"), [[0, 0]], "beside the reference"),
+        (_steps("ab"), [[1]], "one per factor"),
+        (_steps("ab"), [[0.5, 1]], "whole level indices"),
+        ([Column("a", numeric=True), Column("b")], [[3, 0]], "run from -2 to 2"),
+        ([Column("a", numeric=True), Column("b")], [[1, 2]], "run from 0 to 1"),
+    ],
+)
+def test_listed_refuses_what_is_no_list_of_treatments(columns, rows, message):
+    with pytest.raises(Refused, match=message):
+        listed(columns, rows)
+
+
+def test_a_listed_design_is_augmented_by_listing_more():
+    design = grid(_steps("ab"), [range(-1, 2), range(-1, 2)])
+
+    with pytest.raises(Refused, match="listing more treatments"):
+        fold_over(design)
+    with pytest.raises(Refused, match="listing more treatments"):
+        add_factor(design, Column("c"))
+    with pytest.raises(Refused, match="no axial treatments"):
+        composite(design)

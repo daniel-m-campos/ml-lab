@@ -161,7 +161,7 @@ def model(design: Design, terms: str = MAIN, held: np.ndarray | None = None) -> 
         raise Refused(f"terms={terms!r}: a stage's terms are one of {list(KNOWN)}")
     levels = design.levels
     fitted = np.ones(len(levels), dtype=bool)
-    if design.centre and terms != QUADRATIC:
+    if design.centre and terms != QUADRATIC and not design.listed:
         fitted[design.reference] = False
     if held is not None:
         fitted &= np.asarray(held, dtype=bool)
@@ -198,8 +198,11 @@ def model(design: Design, terms: str = MAIN, held: np.ndarray | None = None) -> 
 def coded(column: Column, levels: np.ndarray) -> np.ndarray:
     """A factor's columns for a vector of its level indices, ``(rows, columns)``.
     A numeric factor's level indices -2 and 2 are its axial treatments, at
-    ``column.axial`` steps from the reference.
+    ``column.axial`` steps from the reference; a grid's level index is its count
+    of steps.
     """
+    if column.numeric and column.grid:
+        return levels.astype(np.float64)[:, None]
     if column.numeric:
         steps = levels.astype(np.float64)
         out = np.where(np.abs(steps) == 2, np.sign(steps) * column.axial, steps)

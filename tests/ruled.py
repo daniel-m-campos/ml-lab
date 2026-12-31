@@ -13,6 +13,7 @@ import dataclasses
 
 import numpy as np
 
+from ml_lab import designs
 from ml_lab.dataset import Dataset, Range
 from ml_lab.experiment import Evaluation, Scorer
 from ml_lab.splits import ContiguousKFold
@@ -111,5 +112,31 @@ def fold_stage(**fields) -> Stage:
         effects=(0.01,),
         seeds=(1, 2),
         seeded=factored.seeded,
+    )
+    return dataclasses.replace(base, **fields)
+
+
+wide = dataclasses.replace(evaluation, scorer_params=Rules(threshold=0.3), name="wide")
+far = Factor("threshold", scorer_field="threshold", centre=0.3, step=0.1, grid=True)
+cap = dataclasses.replace(limit, grid=True)
+
+
+def grid_stage(**fields) -> Stage:
+    """A grid of the scorer's rules, five thresholds by three limits, around a
+    threshold at which a trade just pays its cost.
+    """
+    base = Stage(
+        name="grid",
+        question="where between 0.1 and 0.5 does the threshold earn the most?",
+        evaluation=wide,
+        reference=factored.reference,
+        factors=(far, cap),
+        design=designs.grid([far.column, cap.column], [range(-2, 3), range(-1, 2)]),
+        deciding="net",
+        spread=0.3,
+        effects=(0.3,),
+        seeds=(1, 2),
+        seeded=factored.seeded,
+        terms="quadratic",
     )
     return dataclasses.replace(base, **fields)

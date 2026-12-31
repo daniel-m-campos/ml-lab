@@ -7,7 +7,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from ml_lab import reads, terms
+from ml_lab import designs, reads, terms
 from ml_lab.designs import Column, Design, composite, fraction
 from ml_lab.identity import Refused
 from ml_lab.reads import (
@@ -566,3 +566,47 @@ def test_one_factor_is_a_candidate_against_the_reference():
     assert result.nominated and result.chosen == {"a": 1}
     assert result.effects[0].mean == pytest.approx(1.0, abs=0.3)
     assert nothing[0].nominates == pytest.approx(0.2, abs=0.05)
+
+
+# A design given as a list ===========================================================
+
+
+def test_a_grid_finds_the_level_inside_its_range():
+    a = Column("a", numeric=True, grid=True)
+    b = Column("b", numeric=True, grid=True)
+    design = designs.grid([a, b], [range(-3, 4), range(-2, 3)])
+    x, y = design.levels[:, 0].astype(float), design.levels[:, 1].astype(float)
+    random = np.random.default_rng(3)
+    windows = 12
+    surface = 0.2 * x - 0.1 * x**2 + 0.05 * y
+    values = surface[:, None] + 0.02 * random.standard_normal((len(x), windows))
+
+    found = read(design, values, (20,) * windows, Rule(), terms=terms.QUADRATIC)
+    slope = {e.factor: e for e in found.effects}
+    curve = {e.factor: e for e in found.interactions}
+
+    assert found.nominated and found.chosen == {"a": 1, "b": 2}
+    assert slope["a"].mean == pytest.approx(0.2, abs=0.01)
+    assert slope["b"].mean == pytest.approx(0.05, abs=0.01)
+    assert curve["a^2"].mean == pytest.approx(-0.1, abs=0.01)
+    assert found.curvature is None and found.row is not None
+
+
+def test_a_list_that_cannot_separate_a_term_is_refused():
+    a = Column("a", numeric=True, grid=True)
+    b = Column("b", numeric=True, grid=True)
+    path = designs.listed([a, b], [[1, 1], [2, 2], [3, 3]])
+    values = np.zeros((4, 8))
+
+    with pytest.raises(Refused, match="cannot separate the main effect of b"):
+        read(path, values, DAYS, Rule())
+
+
+def test_power_reads_a_listed_design_as_the_read_does():
+    a = Column("a", numeric=True, grid=True)
+    design = designs.grid([a], [range(-2, 3)])
+
+    table = power([a], 10, 0.05, (0.1,), Rule(), design=design, studies=200)
+
+    assert 0.1 < table[0].nominates < 0.3
+    assert table[1].nominates > 0.9 and table[1].kept > 0.95

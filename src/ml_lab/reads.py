@@ -366,7 +366,7 @@ def read(
         values = np.where(kept[:, None], values, 0.0)
     _refuse_shape(design, values, weights, rule)
     signed = values if direction == "max" else -values
-    if terms != MAIN or kept is not None:
+    if terms != MAIN or kept is not None or design.listed:
         return _read_surface(design, signed, weights, rule, terms, kept)
     contrasts, moves = _contrasts(design)
     by_window = (contrasts @ signed).T
@@ -563,7 +563,7 @@ def grid(
     """
     weights = np.asarray(days, dtype=np.float64)
     kept = _held(design, held)
-    if kept is None:
+    if kept is None and not design.listed:
         contrasts, moves = _contrasts(design)
     else:
         fit = model(design, MAIN, kept)
@@ -694,7 +694,7 @@ def power(
     quick = dataclasses.replace(rule, draws=min(rule.draws, POWER_PATTERNS))
     _refuse_windows(len(weights), quick)
     signs = _patterns(len(weights), quick)
-    if terms != MAIN:
+    if terms != MAIN or (design is not None and design.listed):
         if design is None:
             raise Refused(f"power with terms={terms!r} needs the design to be run")
         return _surface_power(
@@ -1049,7 +1049,11 @@ def _surface_power(
                 continue
             chosen = dict(zip(named, fit.grid[picked[0]].tolist(), strict=True))
             hits += 1
-            kept += sum(chosen[name] == 1 for name in named[:real] if size)
+            kept += sum(
+                chosen[name] > 0 if wide[name].numeric else chosen[name] == 1
+                for name in named[:real]
+                if size
+            )
             passengers += sum(
                 bool(level) and (name not in named[:real] or not size)
                 for name, level in chosen.items()
@@ -1092,7 +1096,7 @@ def _lack_of_fit(
     """The reference against what a first-order model predicts at it, when the
     reference is a treatment of its own that the fit left out.
     """
-    if terms == QUADRATIC or not design.centre:
+    if terms == QUADRATIC or not design.centre or design.listed:
         return None
     if held is not None and not held[design.reference]:
         return None

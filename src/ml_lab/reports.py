@@ -425,6 +425,7 @@ def _effects(report: Report) -> _Section:
     for effect in held.read.effects:
         chosen = held.read.chosen[effect.factor]
         moved = chosen == effect.level or (chosen == -1 and effect.level == 1)
+        far = bool(factors[effect.factor].get("grid")) and chosen not in (0, 1)
         rows.append(
             [
                 effect.factor,
@@ -434,8 +435,16 @@ def _effects(report: Report) -> _Section:
                 f"{_n(effect.mean - reach * effect.se)} to "
                 f"{_n(effect.mean + reach * effect.se)}",
                 _n(effect.t),
-                {True: "yes", False: ""}[moved]
-                + (" (to the low side)" if chosen == -1 and effect.level == 1 else ""),
+                (
+                    f"yes (to {_level(factors[effect.factor], chosen)})"
+                    if far
+                    else {True: "yes", False: ""}[moved]
+                    + (
+                        " (to the low side)"
+                        if chosen == -1 and effect.level == 1
+                        else ""
+                    )
+                ),
             ]
         )
     text = [
@@ -458,7 +467,30 @@ def _effects(report: Report) -> _Section:
             "says the best level lies inside the range tried, not at its edge."
         )
     header = ["factor", "move", "effect", "se", "95% interval", "t", "moved"]
-    return _Section(f"Effects on {held.deciding}", text, [_Table(header, rows)])
+    tables = [_Table(header, rows)]
+    if held.means:
+        text.append(
+            "A factor with more than three levels also shows each level's own "
+            "gain over the reference level, averaged over the treatments run at "
+            "it. The fitted terms draw a line or a parabola through these; where "
+            "an effect levels off, the level means are the ones to trust."
+        )
+        tables.append(
+            _Table(
+                ["factor", "level", "gain over the reference level", "se", "t"],
+                [
+                    [
+                        mean.factor,
+                        _level(factors[mean.factor], mean.level),
+                        _n(mean.mean),
+                        _n(mean.se),
+                        _n(mean.t),
+                    ]
+                    for mean in held.means
+                ],
+            )
+        )
+    return _Section(f"Effects on {held.deciding}", text, tables)
 
 
 def _interactions(report: Report) -> _Section:
@@ -674,10 +706,15 @@ def _sd(variance: float | None) -> str:
 def _design(report: Report) -> _Section:
     held = report.registered
     design, power = held["design"], held["power"]
-    said = {2: "II", 3: "III", 4: "IV", 5: "V or higher"}[design["resolution"]]
+    said = {
+        0: "given as a list and fitted by least squares",
+        2: "resolution II",
+        3: "resolution III",
+        4: "resolution IV",
+        5: "resolution V or higher",
+    }[design["resolution"]]
     text = [
         f"{len(held['treatments'])} treatments over {len(held['factors'])} factors, "
-        "resolution "
         f"{said}, read by this rule: {_rule(held['rule'])}."
     ]
     if design["generators"]:
@@ -855,7 +892,12 @@ def _spaced(text: Sequence[str]) -> list[str]:
 
 def _level(factor: dict[str, Any], code: int) -> str:
     """A factor's level in a few characters: its value when it moves one field."""
-    held = factor["reference"] if code == 0 else factor["levels"][str(code)]
+    held = factor["reference"] if code == 0 else factor["levels"].get(str(code))
+    if held is None:
+        steps = factor["steps"]
+        if steps["scale"] == "log":
+            return f"{steps['centre'] * steps['step'] ** code:g}"
+        return f"{steps['centre'] + code * steps['step']:g}"
     if len(held) == 1:
         (value,) = held.values()
         return str(value)
