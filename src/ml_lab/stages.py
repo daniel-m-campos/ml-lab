@@ -247,7 +247,8 @@ class Stage:
     question : str
         What the stage is run to answer.
     evaluation : Evaluation
-        The backbone: a walk-forward evaluation, whose folds are the windows.
+        The evaluation the treatments are scored under; its folds are the blocks.
+        A study's record is kept by those folds, whatever the scorer.
     reference : Pipeline
         The reference recipe the design is centred on.
     factors : tuple[Factor, ...]
@@ -1556,7 +1557,7 @@ def settle(
     ledger : Ledger
         The study's ledger.
     evaluation : Evaluation
-        The backbone.
+        An evaluation on the study's folds.
     factor : str
         A registered factor's name.
     status : str
@@ -1579,7 +1580,7 @@ def settle(
     events = ledger.events(type=Event.FACTOR, stream=backbone, key=factor)
     if status not in Status.ALL or not text.strip() or not events:
         raise Refused(
-            f"settle takes a factor registered on evaluation {backbone}, a status "
+            f"settle takes a factor registered on the folds of {backbone}, a status "
             f"among {Status.ALL} and a reason; got {factor!r}, {status!r}"
         )
     payload = {**events[-1]["payload"], "status": status, "text": text, "stage": None}
@@ -1652,13 +1653,16 @@ def _resolved(ledger: Ledger, evaluation: Evaluation) -> Evaluation:
 
 
 def _backbone(ledger: Ledger, evaluation: Evaluation) -> str:
-    """The id a study's record is kept under: the evaluation on the oldest dataset
-    its dataset extends, so appended rows keep the stages, the factors and the
-    count of reads.
+    """The id a study's record is kept under: the evaluation's split on the oldest
+    dataset its dataset extends. Every scorer and every setting of one scored on
+    the same folds shares the stages, the factors and the count of reads, since a
+    read through any metric is a look at those folds; appended rows keep them.
     """
     chain = lineage(ledger, evaluation.dataset_id)
     root = chain[0][0] if chain else evaluation.dataset_id
-    return dataclasses.replace(evaluation, dataset_id=root).id
+    return identity.content_hash(
+        {"folds": {"dataset": root, "split": evaluation.split}}
+    )
 
 
 def _refuse_declaration(stage: Stage):
@@ -1982,7 +1986,7 @@ def _registered(ledger: Ledger, stage: Stage) -> dict[str, Any]:
     found = ledger.events(type=Event.STAGE, stream=backbone, key=stage.name)
     if not found:
         raise Refused(
-            f"stage {stage.name} is not registered on evaluation {backbone}; "
+            f"stage {stage.name} is not registered on the folds of {backbone}; "
             "register it before its treatments are scored"
         )
     event = found[-1]

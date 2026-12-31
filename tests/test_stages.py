@@ -73,6 +73,13 @@ def test_register_records_the_design_the_rule_and_the_power_statement(screen):
     assert table[0].nominates < table[1].nominates < table[2].nominates
 
 
+def test_a_studys_record_is_kept_by_its_folds_whatever_the_scorer(screen):
+    ledger, stage, _ = screen
+    other = dataclasses.replace(stage.evaluation, scorer_params=2.0, name="other")
+
+    assert [look["stage"] for look in stages.looks(ledger, other)] == ["screen"]
+
+
 def test_register_records_each_factor_with_its_absolute_levels(screen):
     ledger, _, _ = screen
 
