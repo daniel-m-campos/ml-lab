@@ -159,10 +159,19 @@ def test_a_stage_says_which_treatments_looked_ahead(tmp_path):
     result = stages.read(ledger, stage)
     text = reports.report(ledger, stage, model=False).markdown()
 
-    assert len(result.ahead) == 1
-    assert result.ahead[0].startswith(
-        "chosen[inputs=chosen once]: inputs read rows 0 to 36000 with their targets"
+    (found,) = result.ahead
+    assert (
+        found["outside"] > 0
+        and found.items()
+        >= {
+            "treatment": "chosen[inputs=chosen once]",
+            "name": "inputs",
+            "range_start": 0,
+            "range_end": 36000,
+            "reads_target": 1,
+        }.items()
     )
     assert "Looks ahead: 1 of the stage's treatments were fitted with" in text
+    assert "inputs read rows 0 to 36000 with their targets" in text
     kept = stages.recorded(ledger, stage)
     assert kept is not None and kept.ahead == result.ahead

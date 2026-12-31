@@ -217,11 +217,6 @@ def _sections(report: Report) -> list[_Section]:
         sections.append(_held_back(report))
     if report.carried:
         sections.append(_carried(report))
-    if report.registered["exploratory"]:
-        sections = [
-            s if i == 0 or s.title == LOOKS else _reworded(s, _SUGGESTS)
-            for i, s in enumerate(sections)
-        ]
     if report.registered["clock"]:
         return sections
     return [_reworded(section) for section in sections]
@@ -235,24 +230,14 @@ _FOLDS = (
 )
 
 
-_SUGGESTS = (
-    (r"\bNominated\b", "Suggested"),
-    (r"\bnominated\b", "suggested"),
-    (r"\bnomination\b", "suggestion"),
-    (r"\bnominates\b", "suggests"),
-    (r"\bnominate\b", "suggest"),
-)
-LOOKS = "Looks at these days"
-
-
-def _reworded(section: _Section, words: Sequence[tuple[str, str]] = _FOLDS) -> _Section:
-    """A section in other words: by default those of a stage without a clock,
-    whose blocks are folds of rows, so the prose and the headers say so. Cells
-    are left as they are, but for a table whose cells are prose.
+def _reworded(section: _Section) -> _Section:
+    """A section of a stage without a clock: its blocks are folds of rows, so the
+    prose and the headers say so. Cells are left as they are, but for a table whose
+    cells are prose.
     """
 
     def said(text: str) -> str:
-        for pattern, word in words:
+        for pattern, word in _FOLDS:
             text = re.sub(pattern, word, text)
         return text
 
@@ -357,11 +342,18 @@ def _outcome(report: Report) -> _Section:
     asked = f"Question: {report.registered['question']}"
     text = [asked, lead]
     if held.ahead:
+        looked = len({found["treatment"] for found in held.ahead})
         text.append(
-            f"Looks ahead: {len(held.ahead)} of the stage's treatments were fitted "
+            f"Looks ahead: {looked} of the stage's treatments were fitted "
             "with a preparation computed over rows outside the fit's train rows. "
             "Their scores are not out of sample for what that preparation learned: "
-            + "; ".join(held.ahead)
+            + "; ".join(
+                f"{found['treatment']}: {found['name']} read rows "
+                f"{found['range_start']} to {found['range_end']}"
+                + (" with their targets" if found["reads_target"] else "")
+                + f", up to {found['outside']} of them outside a fit's train rows"
+                for found in held.ahead
+            )
             + "."
         )
     for found in report.registered["explored"]:
@@ -419,9 +411,12 @@ def _nomination(report: Report) -> _Section:
     held, rule = report.result, report.registered["rule"]
     read = held.read
     moved = [name for name, level in read.chosen.items() if level]
+    noun, chosen = ("nomination", "nominated")
+    if held.exploratory:
+        noun, chosen = ("suggestion", "suggested")
     if not moved:
-        text = ["No factor's effect cleared the rule, so no treatment is nominated."]
-        return _Section("The nomination", text)
+        text = [f"No factor's effect cleared the rule, so no treatment is {chosen}."]
+        return _Section(f"The {noun}", text)
     rows = [
         [
             factor["name"],
@@ -438,7 +433,7 @@ def _nomination(report: Report) -> _Section:
         "That number reads high, because the moves were chosen for their effects.",
     ]
     chart = None
-    tables = [_Table(["factor", "reference", "nominated"], rows)]
+    tables = [_Table(["factor", "reference", chosen], rows)]
     if report.fitted is None:
         text.append(
             "The treatment is not scored yet. Fit it and print this report "
@@ -469,7 +464,7 @@ def _nomination(report: Report) -> _Section:
             both = np.concatenate([gain.by_window, after.gain.by_window])
             running = _running(both, [*held.days, *after.days])
             chart = ([*held.labels, *after.labels], running, len(held.labels))
-    return _Section("The nomination", text, tables, chart)
+    return _Section(f"The {noun}", text, tables, chart)
 
 
 def _effects(report: Report) -> _Section:
@@ -877,7 +872,7 @@ def _looks(report: Report) -> _Section:
         for look in past
     ]
     return _Section(
-        LOOKS,
+        "Looks at these days",
         text,
         [_Table(["stage", "read on", "by", "bar", "outcome"], rows)],
     )

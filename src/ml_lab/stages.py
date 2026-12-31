@@ -740,10 +740,11 @@ class StageRead:
         For each factor with more than three levels, each level's response less
         the reference level's, averaged over the treatments run at each: what
         the fitted terms are checked against where an effect levels off.
-    ahead : tuple[str, ...]
+    ahead : tuple[dict[str, Any], ...]
         The treatments fitted with a declared preparation that read rows outside
-        a fit's train rows, each with the rows it read: their scores are not out
-        of sample for what that preparation learned.
+        a fit's train rows, each with the preparation's ``name``, its
+        ``range_start`` and ``range_end``, ``reads_target`` and how many rows lay
+        ``outside``: their scores are not out of sample for what it learned.
     exploratory : bool
         Whether the stage explores: its read suggests and nominates nothing.
     reads : int
@@ -782,7 +783,7 @@ class StageRead:
     exploratory: bool = False
     reads: int = 1
     suggested: str = ""
-    ahead: tuple[str, ...] = ()
+    ahead: tuple[dict[str, Any], ...] = ()
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -2765,35 +2766,25 @@ def _looks_ahead(
     names: Sequence[str],
     rows: Sequence[Sequence[Any]],
     scored: Mapping[Any, dict[str, Any]],
-) -> tuple[str, ...]:
+) -> tuple[dict[str, Any], ...]:
     """Per treatment whose fits were given a declared preparation that read rows
     outside their train rows: the treatment, the preparation and its rows.
     """
-    declared = any(p.prepared for held in stage.pipelines for p in nested(held))
-    if not declared:
+    if not any(p.prepared for held in stage.pipelines for p in nested(held)):
         return ()
-    out = []
+    out: list[dict[str, Any]] = []
     for name, row in zip(names, rows, strict=True):
         ids = [scored[key]["id"] for key in row if key in scored]
-        if not ids:
-            continue
-        marks = ", ".join("?" * len(ids))
         found = ledger.sql(
             "SELECT p.name, p.range_start, p.range_end, p.reads_target, "
             "MAX(p.outside) AS outside FROM score_fit s "
             "JOIN fit_prepared p ON p.fit = s.fit "
-            f"WHERE s.score IN ({marks}) AND p.outside > 0 "
+            f"WHERE s.score IN ({', '.join('?' * len(ids))}) AND p.outside > 0 "
             "GROUP BY p.name, p.range_start, p.range_end, p.reads_target "
             "ORDER BY p.name",
             tuple(ids),
         )
-        out += [
-            f"{name}: {held['name']} read rows {held['range_start']} to "
-            f"{held['range_end']}"
-            + (" with their targets" if held["reads_target"] else "")
-            + f", up to {held['outside']} of them outside a fit's train rows"
-            for held in found
-        ]
+        out += [{"treatment": name, **held} for held in found]
     return tuple(out)
 
 
