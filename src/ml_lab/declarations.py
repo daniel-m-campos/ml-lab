@@ -116,7 +116,7 @@ def refuse_half_declared(p: Pipeline, name: str):
                 f"pipeline {label}: a stateless blend has no model, so no save, load "
                 "or format"
             )
-        if p.params is not None or p.prepare is not None:
+        if p.params is not None or p.prepare is not None or p.prepared:
             raise Refused(
                 f"pipeline {label}: a stateless blend has no fit to read params or "
                 "a prepare step; settings for its predict go in predict_config"
@@ -177,7 +177,12 @@ def step_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
             for f in (pipeline.prepare, pipeline.fit, pipeline.save, pipeline.load)
             if f is not None
         )
-        + tuple(holdings(pipeline.params)),
+        + tuple(holdings(pipeline.params))
+        + tuple(
+            held
+            for step in pipeline.prepared
+            for held in (step.function, *holdings(step.params))
+        ),
         "predict": (pipeline.predict, *holdings(pipeline.predict_config)),
         "postprocess": (post, *holdings(pipeline.postprocess_config)) if post else (),
     }

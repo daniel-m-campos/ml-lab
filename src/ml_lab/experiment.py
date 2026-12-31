@@ -72,6 +72,48 @@ class Scorer:
     unit: str = dataclasses.field(default="", metadata={"label": True})
 
 
+TRAIN = "train"
+
+
+@dataclasses.dataclass(frozen=True)
+class Prepared:
+    """Something a fit is given that was computed over a declared range of rows.
+
+    ``prepare`` and ``fit`` see their fold's train rows and nothing else. A list
+    of inputs chosen once over a long history, or bin edges fixed once over every
+    row, reads more than that, and arrives as a constant in ``params`` with no
+    record of the rows it saw. Declared here, the rows are on record: the object
+    enters the fit id, each fit names what it was given, and ``fit_prepared``
+    lists whether the rows reach outside the fit's train rows.
+
+    Parameters
+    ----------
+    function : Callable
+        ``function(dataset, rows, params) -> object``, with ``dataset`` a
+        ``FitView`` blank outside ``rows``, the segments it may read. Built once
+        per function, params, dataset and rows within a run, frozen, and handed
+        to ``prepare`` and ``fit`` as ``dataset.given[name]``.
+    name : str
+        The key the fit reads it under.
+    rows : tuple[int, int] | str
+        ``"train"``: the fold's own train segments, as ``prepare`` reads, so one
+        is built per train range. A ``(start, end)`` pair of row indices: that
+        range for every fold, so one is built for all of them.
+    params : Any
+        A frozen dataclass handed to the function.
+    reads_target : bool
+        Whether the function reads the target columns. Without it they are blank
+        in its view; with it the range must end before the dataset's val and
+        test rows.
+    """
+
+    function: Callable
+    name: str
+    rows: Any = TRAIN
+    params: Any = None
+    reads_target: bool = False
+
+
 @dataclasses.dataclass(frozen=True)
 class Pipeline:
     """How a training range becomes a model, a model becomes predictions, and a model
@@ -148,6 +190,11 @@ class Pipeline:
         ``fit`` that declares it as ``dataset.prepared``, so pipelines that differ in
         params pay for it once. It enters the fit id with ``fit``'s code and is not
         recorded: a run rebuilds it. Its arrays are frozen; a fit must not change it.
+    prepared : tuple[Prepared, ...]
+        What the fit is given that was computed over declared rows, each a
+        ``Prepared``: by default the fold's train rows, or one fixed range for
+        every fold, which may reach past a fold's train rows and is recorded as
+        doing so. Each enters the fit id, so a change of range refits.
     members : tuple[Pipeline, ...]
         A blend's members, whose fits and predictions are memoized on their own.
     name : str
@@ -167,6 +214,7 @@ class Pipeline:
     prepare: Callable | None = None
     members: tuple[Pipeline, ...] = ()
     name: str = dataclasses.field(default="", metadata={"label": True})
+    prepared: tuple[Prepared, ...] = ()
 
     def __post_init__(self):
         if isinstance(self.features, tuple) and len(self.features) < 2:
@@ -202,6 +250,7 @@ class Pipeline:
     def functions(self) -> tuple[Callable, ...]:
         steps = (
             *self.feature_functions,
+            *(step.function for step in self.prepared),
             self.prepare,
             self.fit,
             self.predict,

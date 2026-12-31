@@ -355,6 +355,14 @@ def _outcome(report: Report) -> _Section:
         )
     asked = f"Question: {report.registered['question']}"
     text = [asked, lead]
+    if held.ahead:
+        text.append(
+            f"Looks ahead: {len(held.ahead)} of the stage's treatments were fitted "
+            "with a preparation computed over rows outside the fit's train rows. "
+            "Their scores are not out of sample for what that preparation learned: "
+            + "; ".join(held.ahead)
+            + "."
+        )
     for found in report.registered["explored"]:
         part = {
             "reference": "this stage's reference",

@@ -18,6 +18,7 @@ from ml_lab.experiment import (
     Evaluation,
     Fitted,
     Pipeline,
+    Prepared,
     Scorer,
     changes,
     factorial,
@@ -38,6 +39,7 @@ __all__ = [
     "Dataset",
     "record",
     "Pipeline",
+    "Prepared",
     "Scorer",
     "Evaluation",
     # writing a pipeline's functions

@@ -289,6 +289,9 @@ class FitView:
         ``embargo_rows`` what ``splits.inner_split`` purges by.
     prepared : Any
         What the pipeline's ``prepare`` built for this train range; None without one.
+    given : Mapping[str, Any]
+        What the pipeline's declared preparations built, by name: each a
+        ``Prepared`` of ``Pipeline.prepared``, computed over the rows it declared.
     """
 
     data: Dataset
@@ -296,6 +299,7 @@ class FitView:
     embargo_rows: int = 0
     embargo_timestamps: int = 0
     prepared: Any = None
+    given: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def __repr__(self) -> str:
         return f"FitView({self.data!r}, train={self.train})"

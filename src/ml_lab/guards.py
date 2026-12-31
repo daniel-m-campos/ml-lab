@@ -17,7 +17,7 @@ import datetime
 import pathlib
 import sys
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -29,7 +29,7 @@ from ml_lab.dataset import (
     Range,
     row_mask,
 )
-from ml_lab.experiment import Evaluation, Pipeline
+from ml_lab.experiment import TRAIN, Evaluation, Pipeline
 from ml_lab.ledger import Refused
 from ml_lab.splits import Fold
 
@@ -315,6 +315,46 @@ def refuse_held_out(
                 )
         if evaluation.once:
             tested[lo:hi] = True
+
+
+def refuse_prepared(
+    pipelines: Sequence[Pipeline], rows: int, test: int | None, val: int | None
+):
+    """Refuse a declared preparation that cannot be placed: one without a name,
+    two under one name, rows that are neither the fold's train rows nor a range
+    inside the dataset, and one that reads targets of the rows held back.
+    """
+    held = min((edge for edge in (test, val) if edge is not None), default=rows)
+    for pipeline in pipelines:
+        label = pipeline.name or pipeline.id
+        names = [step.name for step in pipeline.prepared]
+        if "" in names or len(set(names)) < len(names):
+            raise Refused(
+                f"pipeline {label}: each of its declared preparations has a name "
+                f"of its own, which the fit reads it under; got {names}"
+            )
+        for step in pipeline.prepared:
+            if step.rows == TRAIN:
+                continue
+            span = step.rows
+            sound = (
+                isinstance(span, (tuple, list))
+                and len(span) == 2
+                and all(isinstance(edge, int) for edge in span)
+                and 0 <= span[0] < span[1] <= rows
+            )
+            if not sound:
+                raise Refused(
+                    f"pipeline {label}: preparation {step.name} reads rows "
+                    f"{span!r}; give {TRAIN!r} for a fold's own train rows, or a "
+                    f"(start, end) pair inside the dataset's {rows} rows"
+                )
+            if step.reads_target and span[1] > held:
+                raise Refused(
+                    f"pipeline {label}: preparation {step.name} reads targets up "
+                    f"to row {span[1]}, and rows from {held} on are held back for "
+                    "a val or test evaluation; end its range before them"
+                )
 
 
 def frozen(prepared: Any, seen: set[int] | None = None, depth: int = 0) -> Any:

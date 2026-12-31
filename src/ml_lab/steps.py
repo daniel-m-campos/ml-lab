@@ -35,7 +35,7 @@ from ml_lab.dataset import (
     Segments,
 )
 from ml_lab.declarations import step_functions
-from ml_lab.experiment import Evaluation, Fitted, Pipeline
+from ml_lab.experiment import TRAIN, Evaluation, Fitted, Pipeline, Prepared
 from ml_lab.features import Features, FeatureSet
 from ml_lab.guards import (
     cuts,
@@ -189,6 +189,7 @@ class Steps:
             if self.pipeline.learns_from_members
             else []
         )
+        given = [self._given(step, fold) for step in self.pipeline.prepared]
         fit_id = identity.content_hash(
             {
                 "dataset": home,
@@ -200,6 +201,7 @@ class Steps:
                 **({"member_predictions": train_preds} if train_preds else {}),
                 **({"features": columns_id} if columns_id else {}),
                 **({"retracted": retracted} if retracted else {}),
+                **({"prepared": [held["id"] for held in given]} if given else {}),
             }
         )
         if fit_id in self.run.planned:
@@ -220,6 +222,12 @@ class Steps:
             ),
             fold,
         )
+        if given:
+            built = {
+                step.name: self._build(step, held, fold)
+                for step, held in zip(self.pipeline.prepared, given, strict=True)
+            }
+            visible = dataclasses.replace(visible, given=built)
         if self.pipeline.prepare is not None:
             prepared = self._prepare(self.pipeline.prepare, visible, fold, columns_id)
             visible = dataclasses.replace(visible, prepared=prepared)
@@ -275,6 +283,7 @@ class Steps:
                 **({"features": columns_id} if columns_id else {}),
                 **({"retracted": retracted} if retracted else {}),
                 **({"facts": facts} if facts is not None else {}),
+                **({"prepared": given} if given else {}),
             },
         )
         self.run.report.fits_computed += 1
@@ -432,6 +441,67 @@ class Steps:
             )
             self.run.log(f"postprocess {self.name} rows {rows[0]}:{rows[1]}")
         return pred_id
+
+    def _given(self, step: Prepared, fold: Fold) -> dict[str, Any]:
+        """A declared preparation as a fit records it: its id, the rows it reads,
+        and how many of them lie outside the fit's train rows.
+
+        The id covers the declaration, the dataset that holds the rows, the rows
+        and the feature columns the function can read. The function's code is
+        under the fit's own memo.
+        """
+        train = [list(seg) for seg in fold.train]
+        rows = train if step.rows == TRAIN else [list(step.rows)]
+        end = max(hi for _, hi in rows)
+        home = self.run.home(end)
+        columns_id = self.features.columns_id(home)
+        inside = sum(
+            max(0, min(hi, top) - max(lo, bottom))
+            for lo, hi in rows
+            for bottom, top in train
+        )
+        return {
+            "id": identity.content_hash(
+                {
+                    "prepared": step,
+                    "dataset": home,
+                    "rows": rows,
+                    **({"features": columns_id} if columns_id else {}),
+                }
+            ),
+            "name": step.name,
+            "function": identity.function_ref(step.function),
+            "scope": TRAIN if step.rows == TRAIN else "range",
+            "rows": rows,
+            "outside": sum(hi - lo for lo, hi in rows) - inside,
+            "reads_target": step.reads_target,
+        }
+
+    def _build(self, step: Prepared, held: dict[str, Any], fold: Fold) -> Any:
+        """What a declared preparation builds: once per run for each id, so every
+        fold shares a fixed range's object and every pipeline that declares it.
+        """
+        if held["id"] not in self.run.prepared:
+            rows: Segments = tuple((lo, hi) for lo, hi in held["rows"])
+            data = self.features.visible(max(hi for _, hi in rows))
+            if not step.reads_target:
+                data = data.masked(data.reveal, 0)
+            view = dataclasses.replace(
+                self._fit_view(data.train_view(rows), fold), train=rows
+            )
+            started = time.perf_counter()
+            self.run.prepared[held["id"]] = frozen(
+                noted(
+                    f"preparation {step.name} on rows {held['rows']}",
+                    step.function,
+                    view,
+                    rows,
+                    step.params,
+                )
+            )
+            duration = time.perf_counter() - started
+            self.run.log(f"prepared {step.name} for {self.name} {duration:.1f}s")
+        return self.run.prepared[held["id"]]
 
     def _prepare(
         self, prepare: Callable, visible: FitView, fold: Fold, columns_id: str | None

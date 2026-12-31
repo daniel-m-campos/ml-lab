@@ -48,6 +48,7 @@ from ml_lab.guards import (
     refuse_held_out,
     refuse_lazy_imports,
     refuse_overlap,
+    refuse_prepared,
     refuse_unrevealed,
     series_array,
 )
@@ -165,6 +166,9 @@ def run(
                 model = (p.fit, p.save, p.load)
                 shas = identity.import_shas([f for f in model if f is not None], root)
                 refuse_unseen_class(p.params, shas, root, "fit")
+            for step in p.prepared:
+                shas = identity.import_shas((step.function,), root)
+                refuse_unseen_class(step.params, shas, root, "preparation")
             shas = identity.import_shas((p.predict,), root)
             refuse_unseen_class(p.predict_config, shas, root, "predict")
             if p.postprocess is not None:
@@ -184,6 +188,12 @@ def run(
     refuse_external(evaluation, schedule, dataset.external_rows)
     refuse_held_out(
         evaluation, schedule, recorded["test_from"], recorded.get("val_from")
+    )
+    refuse_prepared(
+        [p for pipeline in pipelines for p in nested(pipeline)],
+        dataset.rows,
+        recorded["test_from"],
+        recorded.get("val_from"),
     )
     if evaluation.val:
         _refuse_unplanned(ledger, evaluation, pipelines)

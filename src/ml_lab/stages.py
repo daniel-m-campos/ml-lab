@@ -41,6 +41,7 @@ import polars as pl
 
 from ml_lab import analytics, identity, reads
 from ml_lab.dataset import lineage, load, resolve
+from ml_lab.declarations import nested
 from ml_lab.designs import Column, Design, fraction
 from ml_lab.experiment import Evaluation, Pipeline, changes, merge
 from ml_lab.ledger import Event, Ledger, Refused, note
@@ -746,6 +747,10 @@ class StageRead:
         For each factor with more than three levels, each level's response less
         the reference level's, averaged over the treatments run at each: what
         the fitted terms are checked against where an effect levels off.
+    ahead : tuple[str, ...]
+        The treatments fitted with a declared preparation that read rows outside
+        a fit's train rows, each with the rows it read: their scores are not out
+        of sample for what that preparation learned.
     exploratory : bool
         Whether the stage explores: its read suggests and nominates nothing.
     reads : int
@@ -785,6 +790,7 @@ class StageRead:
     exploratory: bool = False
     reads: int = 1
     suggested: str = ""
+    ahead: tuple[str, ...] = ()
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -1273,6 +1279,9 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             days,
             directions.get(stage.deciding, "max"),
             held,
+        ),
+        ahead=_looks_ahead(
+            ledger, stage, [t["name"] for t in payload["treatments"]], rows, scored
         ),
         exploratory=payload["exploratory"],
         reads=1 + sum(e["payload"]["name"] == stage.name for e in earlier),
@@ -2762,6 +2771,44 @@ def _components(design: Design, table: np.ndarray, terms: str) -> Components | N
         return None
 
 
+def _looks_ahead(
+    ledger: Ledger,
+    stage: Stage,
+    names: Sequence[str],
+    rows: Sequence[Sequence[Any]],
+    scored: Mapping[Any, dict[str, Any]],
+) -> tuple[str, ...]:
+    """Per treatment whose fits were given a declared preparation that read rows
+    outside their train rows: the treatment, the preparation and its rows.
+    """
+    declared = any(p.prepared for held in stage.pipelines for p in nested(held))
+    if not declared:
+        return ()
+    out = []
+    for name, row in zip(names, rows, strict=True):
+        ids = [scored[key]["id"] for key in row if key in scored]
+        if not ids:
+            continue
+        marks = ", ".join("?" * len(ids))
+        found = ledger.sql(
+            "SELECT p.name, p.range_start, p.range_end, p.reads_target, "
+            "MAX(p.outside) AS outside FROM score_fit s "
+            "JOIN fit_prepared p ON p.fit = s.fit "
+            f"WHERE s.score IN ({marks}) AND p.outside > 0 "
+            "GROUP BY p.name, p.range_start, p.range_end, p.reads_target "
+            "ORDER BY p.name",
+            tuple(ids),
+        )
+        out += [
+            f"{name}: {held['name']} read rows {held['range_start']} to "
+            f"{held['range_end']}"
+            + (" with their targets" if held["reads_target"] else "")
+            + f", up to {held['outside']} of them outside a fit's train rows"
+            for held in found
+        ]
+    return tuple(out)
+
+
 def _level_means(
     design: Design,
     values: np.ndarray,
@@ -2891,6 +2938,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "scoring": result.scoring,
         "scorer_code": result.scorer_code,
         "means": [_effect_out(e) for e in result.means],
+        "ahead": list(result.ahead),
         "exploratory": result.exploratory,
         "reads": result.reads,
         "suggested": result.suggested,
@@ -2954,6 +3002,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         scoring=body.get("scoring") or body["evaluation"],
         scorer_code=body.get("scorer_code"),
         means=tuple(_effect_in(e) for e in body.get("means", [])),
+        ahead=tuple(body.get("ahead", ())),
         exploratory=body.get("exploratory", False),
         reads=body.get("reads", 1),
         suggested=body.get("suggested", ""),

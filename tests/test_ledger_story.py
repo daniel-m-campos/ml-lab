@@ -509,6 +509,7 @@ def test_the_package_exports_what_a_project_imports():
         "Fold",
         "Ledger",
         "Pipeline",
+        "Prepared",
         "Range",
         "Response",
         "Rule",

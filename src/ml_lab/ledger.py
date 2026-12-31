@@ -176,6 +176,27 @@ CREATE VIEW event_fit AS SELECT seq, id, at, actor, host, stream AS dataset,
   json_extract(payload,'$.facts') AS facts
 FROM event WHERE type='fit_computed';
 
+CREATE VIEW fit_prepared AS SELECT f.id AS fit, f.stream AS dataset,
+  json_extract(f.payload,'$.pipeline') AS pipeline,
+  json_extract(f.payload,'$.label') AS label,
+  json_extract(p.value,'$.id') AS prepared,
+  json_extract(p.value,'$.name') AS name,
+  json_extract(p.value,'$.function') AS function,
+  json_extract(p.value,'$.scope') AS scope,
+  json_extract(p.value,'$.rows') AS rows,
+  (SELECT MIN(json_extract(r.value,'$[0]')) FROM json_each(p.value,'$.rows') r)
+    AS range_start,
+  (SELECT MAX(json_extract(r.value,'$[1]')) FROM json_each(p.value,'$.rows') r)
+    AS range_end,
+  (SELECT MAX(json_extract(t.value,'$[1]')) FROM json_each(f.payload,'$.train') t)
+    AS train_end,
+  (SELECT MAX(json_extract(r.value,'$[1]')) FROM json_each(p.value,'$.rows') r)
+    > (SELECT MAX(json_extract(t.value,'$[1]')) FROM json_each(f.payload,'$.train') t)
+    AS looks_ahead,
+  json_extract(p.value,'$.outside') AS outside,
+  json_extract(p.value,'$.reads_target') AS reads_target
+FROM event f, json_each(f.payload,'$.prepared') p WHERE f.type='fit_computed';
+
 CREATE VIEW event_prediction AS SELECT seq, id, at, stream AS dataset,
   json_extract(payload,'$.fit') AS fit,
   json_extract(payload,'$.range[0]') AS range_start,
