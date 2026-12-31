@@ -52,6 +52,9 @@ class Event:
     SCORE: Final = "score_recorded"
     FAILED: Final = "pipeline_failed"
     NOTE: Final = "note_recorded"
+    FACTOR: Final = "factor_registered"
+    STAGE: Final = "stage_registered"
+    READ: Final = "read_recorded"
 
 
 DDL = """
@@ -173,6 +176,27 @@ CREATE VIEW event_fit AS SELECT seq, id, at, actor, host, stream AS dataset,
   json_extract(payload,'$.facts') AS facts
 FROM event WHERE type='fit_computed';
 
+CREATE VIEW fit_prepared AS SELECT f.id AS fit, f.stream AS dataset,
+  json_extract(f.payload,'$.pipeline') AS pipeline,
+  json_extract(f.payload,'$.label') AS label,
+  json_extract(p.value,'$.id') AS prepared,
+  json_extract(p.value,'$.name') AS name,
+  json_extract(p.value,'$.function') AS function,
+  json_extract(p.value,'$.scope') AS scope,
+  json_extract(p.value,'$.rows') AS rows,
+  (SELECT MIN(json_extract(r.value,'$[0]')) FROM json_each(p.value,'$.rows') r)
+    AS range_start,
+  (SELECT MAX(json_extract(r.value,'$[1]')) FROM json_each(p.value,'$.rows') r)
+    AS range_end,
+  (SELECT MAX(json_extract(t.value,'$[1]')) FROM json_each(f.payload,'$.train') t)
+    AS train_end,
+  (SELECT MAX(json_extract(r.value,'$[1]')) FROM json_each(p.value,'$.rows') r)
+    > (SELECT MAX(json_extract(t.value,'$[1]')) FROM json_each(f.payload,'$.train') t)
+    AS looks_ahead,
+  json_extract(p.value,'$.outside') AS outside,
+  json_extract(p.value,'$.reads_target') AS reads_target
+FROM event f, json_each(f.payload,'$.prepared') p WHERE f.type='fit_computed';
+
 CREATE VIEW event_prediction AS SELECT seq, id, at, stream AS dataset,
   json_extract(payload,'$.fit') AS fit,
   json_extract(payload,'$.range[0]') AS range_start,
@@ -186,7 +210,8 @@ FROM event WHERE type='predictions_computed';
 CREATE VIEW event_score AS SELECT seq, id, at, actor, stream AS evaluation,
   (SELECT json_extract(v.payload,'$.dataset') FROM event v
    WHERE v.type='evaluation_declared' AND v.key = event.stream LIMIT 1) AS dataset,
-  json_extract(payload,'$.pipeline') AS pipeline, json_extract(payload,'$.run') AS run
+  json_extract(payload,'$.pipeline') AS pipeline, json_extract(payload,'$.run') AS run,
+  json_extract(payload,'$.scorer_code') AS scorer_code
 FROM event WHERE type='score_recorded';
 
 CREATE VIEW score_fold AS SELECT e.id AS score, e.stream AS evaluation,
@@ -194,7 +219,8 @@ CREATE VIEW score_fold AS SELECT e.id AS score, e.stream AS evaluation,
   json_extract(f.value,'$.fold') AS fold,
   json_extract(f.value,'$.label') AS label,
   m.key AS metric, m.value AS value,
-  json_extract(e.payload,'$.directions."' || m.key || '"') AS direction
+  json_extract(e.payload,'$.directions."' || m.key || '"') AS direction,
+  json_extract(e.payload,'$.scorer_code') AS scorer_code
 FROM event e, json_each(e.payload,'$.folds') f, json_each(f.value,'$.metrics') m
 WHERE e.type='score_recorded';
 
@@ -325,6 +351,81 @@ FROM event WHERE type='note_recorded';
 CREATE VIEW note_about AS SELECT n.seq, n.id AS note, n.at, n.actor, n.tag, n.text,
   a.value AS about
 FROM event_note n, json_each(n.about) a;
+
+CREATE VIEW event_factor AS SELECT seq, id, at, actor, stream AS backbone,
+  key AS name, json_extract(payload,'$.status') AS status,
+  json_extract(payload,'$.numeric') AS numeric,
+  json_extract(payload,'$.whole') AS whole,
+  json_extract(payload,'$.scorer') AS scorer,
+  json_extract(payload,'$.stage') AS stage,
+  json_extract(payload,'$.tried') AS tried,
+  json_extract(payload,'$.fields') AS fields,
+  json_extract(payload,'$.reference') AS reference,
+  json_extract(payload,'$.levels') AS levels,
+  json_extract(payload,'$.because') AS because,
+  json_extract(payload,'$.text') AS text
+FROM event WHERE type='factor_registered';
+
+CREATE VIEW factor_current AS SELECT f.* FROM event_factor f
+WHERE f.seq = (SELECT MAX(g.seq) FROM event_factor g
+  WHERE g.backbone = f.backbone AND g.name = f.name);
+
+CREATE VIEW event_stage AS SELECT seq, id, at, actor, stream AS backbone,
+  json_extract(payload,'$.evaluation') AS evaluation,
+  key AS name, json_extract(payload,'$.question') AS question,
+  json_extract(payload,'$.reference') AS reference,
+  json_extract(payload,'$.deciding') AS deciding,
+  json_extract(payload,'$.rule') AS rule,
+  json_extract(payload,'$.terms') AS terms,
+  json_extract(payload,'$.design.resolution') AS resolution,
+  json_extract(payload,'$.design.generators') AS generators,
+  json_extract(payload,'$.design.mains') AS mains,
+  json_extract(payload,'$.design.pairs') AS pairs,
+  json_array_length(payload,'$.treatments') AS treatments,
+  json_extract(payload,'$.anchors') AS anchors,
+  json_extract(payload,'$.power') AS power,
+  json_extract(payload,'$.exploratory') AS exploratory,
+  json_extract(payload,'$.explored') AS explored
+FROM event WHERE type='stage_registered';
+
+CREATE VIEW stage_treatment AS SELECT b.id AS stage, b.key AS stage_name,
+  b.stream AS backbone, json_extract(r.value,'$.evaluation') AS evaluation,
+  json_extract(r.value,'$.row') AS treatment,
+  json_extract(r.value,'$.name') AS treatment_name, s.key AS seed, s.value AS pipeline,
+  json_extract(r.value,'$.carried') AS carried,
+  json_extract(r.value,'$.levels') AS levels,
+  json_extract(r.value,'$.said') AS said
+FROM event b, json_each(b.payload,'$.treatments') r, json_each(r.value,'$.seeds') s
+WHERE b.type='stage_registered' AND b.seq = (SELECT MAX(c.seq) FROM event c
+  WHERE c.type='stage_registered' AND c.stream = b.stream AND c.key = b.key);
+
+CREATE VIEW response_table AS SELECT r.backbone, r.evaluation, r.stage, r.stage_name,
+  r.treatment, r.treatment_name,
+  r.seed, r.pipeline, r.carried, r.levels, r.said, f.fold, f.label AS window,
+  f.metric, f.value, f.scorer_code
+FROM stage_treatment r
+JOIN score_latest l ON l.evaluation = r.evaluation AND l.pipeline = r.pipeline
+JOIN score_fold f ON f.score = l.score;
+
+CREATE VIEW event_read AS SELECT seq, id, at, actor, stream AS backbone,
+  json_extract(payload,'$.evaluation') AS evaluation,
+  key AS stage_name, json_extract(payload,'$.stage') AS stage,
+  json_extract(payload,'$.kind') AS kind,
+  json_extract(payload,'$.outcome') AS outcome,
+  json_extract(payload,'$.bar') AS bar,
+  json_extract(payload,'$.looks') AS looks,
+  json_extract(payload,'$.false_expected') AS false_expected,
+  json_extract(payload,'$.deciding') AS deciding,
+  json_extract(payload,'$.read.statistic') AS statistic,
+  json_extract(payload,'$.read.share') AS share,
+  json_extract(payload,'$.read.predicted') AS predicted,
+  json_extract(payload,'$.read.chosen') AS chosen,
+  json_extract(payload,'$.levels') AS levels,
+  json_extract(payload,'$.treatment') AS treatment,
+  json_extract(payload,'$.scorer_code') AS scorer_code,
+  json_extract(payload,'$.exploratory') AS exploratory,
+  json_extract(payload,'$.reads') AS reads
+FROM event WHERE type='read_recorded';
 
 CREATE VIEW event_failure AS SELECT seq, id, at, actor, host,
   stream AS evaluation,

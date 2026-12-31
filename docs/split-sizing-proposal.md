@@ -5,11 +5,13 @@ Status: draft for review. Request 1's library function and its tests are built i
 | request | built | proposed only |
 |---|---|---|
 | 1. Pre-step | `src/ml_lab/sizing.py`, `tests/test_sizing.py`, `tests/drifting.py` | the `lab prestep` verb |
-| 2. Time order | | skill text, a timestamp purge on `BlockedKFold`, a guard on the later side of a block |
+| 2. Time order | | skill text, a timestamp purge on `ContiguousKFold`, a guard on the later side of a block |
 | 3. Power at the plan note | the formula, checked by simulation | `lab note --tag plan --val <module>` |
 | 4. Risk-adjusted bar, guards | | `Bar`, `Guard`, `confirm` |
 
 ## Decisions for you
+
+> Later note: for rows with a clock, decision 3 and sections 3 and 4 are superseded. A stage registers its rule, its deciding response and its power before any run (`ml_lab.stages`, `lab register`), and a time-ordered study holds no val range back. Decisions 1 and 2 and the pre-step stand, and `ml_lab.sizing.walk_forward` turns the pre-step's reads into a walk-forward split. The bar in `val.py` remains the proposal for rows with no time order.
 
 1. **Is "not resolved from zero" enough to call a window cheap?** I added a second condition. A noisy read resolves nothing, so the rule as requested would reward it with the shortest window and an endless refit interval. The draft also needs the interval to exclude a loss of `tolerance`, which the user states. A window that fails only this is marked "not shown".
 2. **May a blocked fold be refused for its later side?** Today the reveal guard checks only the train rows before a scored block. A fold that trains on the rows right after it passes with no purge at all. I recommend refusing it. Existing studies with too small a purge would then have to raise it, which changes their evaluation ids.
@@ -78,7 +80,7 @@ The module adds about 27 seconds to the suite.
 
 ## 2. Time-ordered data
 
-**Code.** Add `embargo_timestamps: int = 0` to `BlockedKFold`, applied on both sides of the block. It has only `embargo_rows` today, which is wrong when dates hold different numbers of rows. A field at its default is left out of an id, so existing evaluations keep theirs. `refuse_unrevealed` gains the check in decision 2.
+**Code.** Add `embargo_timestamps: int = 0` to `ContiguousKFold`, applied on both sides of the block. It has only `embargo_rows` today, which is wrong when dates hold different numbers of rows. A field at its default is left out of an id, so existing evaluations keep theirs. `refuse_unrevealed` gains the check in decision 2.
 
 **Skill text**, a new section ahead of "Before the first model":
 
@@ -115,7 +117,7 @@ Without `--val` the note can still print a rougher figure from the ledger alone:
 
 ## 4. Risk-adjusted bars and guards
 
-Part of this exists. `paired_metric(..., metrics=<mean over deviation>, block_rows=5)` already runs a paired block bootstrap on any metric. What is missing is a bar recorded before the read, guards, and an honest interval on a short range.
+Part of this exists. `paired_metric(..., metrics=<mean over deviation>, chunk_rows=5)` already runs a paired block bootstrap on any metric. What is missing is a bar recorded before the read, guards, and an honest interval on a short range.
 
 ```python
 bar = Bar(

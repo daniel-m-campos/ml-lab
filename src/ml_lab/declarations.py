@@ -1,12 +1,12 @@
 """Declarations as the log records them, and the shape of a pipeline's slots.
 
 ``declare_pipeline`` and ``declare_evaluation`` write one event per (id, name);
-``stage_functions`` and ``scorer_functions`` say what each memo hashes; the refusals
+``step_functions`` and ``scorer_functions`` say what each memo hashes; the refusals
 here catch a declaration the memo could not protect.
 
 Examples
 --------
->>> stage_functions(pipeline)["fit"]  # doctest: +SKIP
+>>> step_functions(pipeline)["fit"]  # doctest: +SKIP
 (<function fit>, <function save>, <function load>)
 """
 
@@ -116,7 +116,7 @@ def refuse_half_declared(p: Pipeline, name: str):
                 f"pipeline {label}: a stateless blend has no model, so no save, load "
                 "or format"
             )
-        if p.params is not None or p.prepare is not None:
+        if p.params is not None or p.prepare is not None or p.prepared:
             raise Refused(
                 f"pipeline {label}: a stateless blend has no fit to read params or "
                 "a prepare step; settings for its predict go in predict_config"
@@ -167,8 +167,8 @@ def holdings(config: Any) -> list[Any]:
     return [config] if callable(config) else []
 
 
-def stage_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
-    """What each stage's memo hashes: its functions and what their params hold."""
+def step_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
+    """What each step's memo hashes: its functions and what their params hold."""
     post = pipeline.postprocess
     return {
         "features": pipeline.feature_functions,
@@ -177,7 +177,12 @@ def stage_functions(pipeline: Pipeline) -> dict[str, tuple[Any, ...]]:
             for f in (pipeline.prepare, pipeline.fit, pipeline.save, pipeline.load)
             if f is not None
         )
-        + tuple(holdings(pipeline.params)),
+        + tuple(holdings(pipeline.params))
+        + tuple(
+            held
+            for step in pipeline.prepared
+            for held in (step.function, *holdings(step.params))
+        ),
         "predict": (pipeline.predict, *holdings(pipeline.predict_config)),
         "postprocess": (post, *holdings(pipeline.postprocess_config)) if post else (),
     }

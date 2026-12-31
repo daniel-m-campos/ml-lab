@@ -1,4 +1,4 @@
-"""``lab``: the command line over the log, three verbs; reading is SQL over the views.
+"""``lab``: the command line over the log; reading is SQL over the views.
 
 Declarations are plain module attributes, so a project may organize them freely: one
 script, or ``dataset.py`` + ``functions.py`` + ``experiment.py``, or a file per idea.
@@ -18,6 +18,14 @@ from ``--root``, before or after the verb, or ``ML_LAB_ROOT`` (default ``.ml-lab
 only ``lab ingest`` creates one, and ``lab run`` refuses a root without a ledger. The
 actor comes from ``ML_LAB_ACTOR``; every verb refuses it unset.
 
+A module that exposes ``stage``, an ``ml_lab.stages.Stage``, is a registered design:
+``lab register`` records it before its treatments are scored and prints its design and
+power statement, ``lab run`` fits its pipelines under its evaluation without the
+module listing them, and ``lab read`` reads it once, fits the nominated treatment
+when the design did not run it, scores the reference and that treatment on any
+windows appended since, and prints the report. ``lab read`` again prints the
+recorded read; it is not another look.
+
 Examples
 --------
 $ export ML_LAB_ROOT=$PWD/ledger ML_LAB_ACTOR=daniel
@@ -25,6 +33,8 @@ $ lab ingest project/dataset.py 20
 $ lab run project/experiment.py
 $ lab run project/experiment.py ideas/agent7.py --dry-run
 $ sqlite3 -box $ML_LAB_ROOT/ml_lab.sqlite "SELECT * FROM board"
+$ lab register project/screen.py && lab run project/screen.py
+$ lab read project/screen.py --report project/screen.html
 """
 
 from __future__ import annotations
@@ -39,9 +49,10 @@ import sys
 from collections.abc import Iterable
 from typing import Any, cast
 
-from ml_lab import analytics, dataset, identity, runs
+from ml_lab import analytics, dataset, identity, reads, reports, runs, stages
 from ml_lab.experiment import Evaluation, Pipeline
-from ml_lab.ledger import Ledger, Refused, actor, note
+from ml_lab.ledger import Event, Ledger, Refused, actor, note
+from ml_lab.stages import Stage
 
 DEFAULT_ROOT = ".ml-lab"
 
@@ -101,6 +112,43 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(handler=_note)
 
+    p = sub.add_parser(
+        "register",
+        parents=[rooted],
+        help="record a stage before it is scored; prints its design and power",
+    )
+    p.add_argument("module", help="module name or .py path exposing stage")
+    p.set_defaults(handler=_register)
+
+    p = sub.add_parser(
+        "read",
+        parents=[rooted],
+        help="read a registered stage once, fit what it nominates, print the report",
+    )
+    p.add_argument("module", help="module name or .py path exposing stage")
+    p.add_argument(
+        "--report",
+        action="append",
+        default=[],
+        help="also write the report to this path: .html for the page, else markdown",
+    )
+    p.add_argument(
+        "--earlier",
+        help="module of an earlier read stage, to compare shared factors with",
+    )
+    p.add_argument(
+        "--uneven",
+        action="store_true",
+        help="read the stage on the scores it has, when a fit cannot be had",
+    )
+    p.add_argument(
+        "--chunks",
+        type=int,
+        default=1,
+        help="chunks each window is cut into for the mixed model",
+    )
+    p.set_defaults(handler=_read)
+
     args = parser.parse_args(argv)
     root = pathlib.Path(args.root)
     try:
@@ -137,6 +185,68 @@ def _note(args: argparse.Namespace, ledger: Ledger) -> int:
     return 0
 
 
+def _register(args: argparse.Namespace, ledger: Ledger) -> int:
+    """Register the module's stage and print what it committed to."""
+    module = _load(args.module)
+    stage = _stage(module, args.module)
+    _code_root(module)
+    print(f"stage {stages.register(ledger, stage)} {stage.name}")
+    print(stage.layout.markdown())
+    print()
+    print(reads.power_markdown(stages.power_statement(ledger, stage)))
+    listed = stages.registration(ledger, stage)
+    power = listed["power"]
+    print(
+        f"\nfor a spread of {power['spread']:.4g}, a persistence of "
+        f"{power['persistence']:.2f} and a correlation of "
+        f"{power['correlation']:.2f} between factors"
+        + (f", carried from {power['carried']}" if power["carried"] else "")
+    )
+    if power["pessimistic"] is not None:
+        worse = power["pessimistic"]
+        print(
+            f"\nno read has measured the {' or the '.join(power['assumed'])}; at "
+            f"{worse['persistence']:.2f} and {worse['correlation']:.2f} the table "
+            "reads:\n"
+        )
+        print(reads.power_markdown([reads.Power(**row) for row in worse["table"]]))
+    fresh = sum(not held["carried"] for held in listed["treatments"])
+    print(
+        f"\n{len(stage.pipelines)} pipelines: {fresh} new treatments of "
+        f"{len(listed['treatments'])}, {len(listed['anchors'])} anchors to fit again. "
+        f"Next: lab run {args.module}, then lab read {args.module}"
+    )
+    return 0
+
+
+def _read(args: argparse.Namespace, ledger: Ledger) -> int:
+    """Read the module's stage once and print its report."""
+    module = _load(args.module)
+    stage = _stage(module, args.module)
+    root = _code_root(module)
+    result = stages.recorded(ledger, stage)
+    if result is None:
+        result = stages.read(ledger, stage, uneven=args.uneven)
+        print(f"read {stage.name}: {result.read.outcome}")
+    else:
+        print(f"{stage.name} was read already; printing the recorded read")
+    cheap = not stage.exploratory or all(f.scorer for f in stage.factors)
+    if any(result.read.chosen.values()) and cheap:
+        _fit_nominated(ledger, stage, result, root)
+    later = None if stage.exploratory else stages.forward(ledger, stage)
+    if later is not None:
+        print(f"forward read on {len(later.labels)} later windows")
+    earlier = _stage(_load(args.earlier), args.earlier) if args.earlier else None
+    found = reports.report(ledger, stage, earlier=earlier, chunks=args.chunks)
+    print()
+    print(found.markdown())
+    for path in args.report:
+        text = found.html() if path.endswith((".html", ".htm")) else found.markdown()
+        pathlib.Path(path).write_text(text)
+        print(f"wrote {path}")
+    return 0
+
+
 def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     """Every evaluation in turn, one shared plan; a pipeline that fails in one is
     skipped in the rest of this run and named once at the end, since failures are
@@ -144,8 +254,11 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     """
     pipelines, evaluations, modules = _experiments(args, ledger)
     reference = _reference(pipelines, args.reference)
-    home = next(m for m in modules if hasattr(m, "evaluations"))
+    home = next(m for m in modules if _declared(m, "evaluations") is not None)
     root = _code_root(home)
+    paired = _own_stage(home)
+    if not args.dry_run:
+        _refuse_fits(ledger, home, evaluations, root)
     failed: dict[str, str] = {}
     failed_ids: set[str] = set()
     planned: set[str] = set()
@@ -155,6 +268,9 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     for evaluation in evaluations:
         print(f"evaluation {evaluation.id} {evaluation.name}".rstrip())
         live = [p for p in pipelines if p.id not in failed_ids]
+        if paired is not None:
+            under = {p.id for p in paired.under(evaluation)}
+            live = [p for p in live if p.id in under]
         if pipelines and not live:
             print("skipped: every pipeline failed above")
             continue
@@ -383,13 +499,13 @@ def _experiments(
     modules = [_load(spec) for spec in args.experiments]
     for m in modules:
         for attr in ("pipelines", "evaluations"):
-            held = getattr(m, attr, [])
+            held = _declared(m, attr) or []
             if not (isinstance(held, (list, tuple)) or callable(held)):
                 raise Refused(
                     f"{m.__name__}.{attr} is a {type(held).__name__}, not a list"
                 )
-    pipelines = [p for m in modules for p in getattr(m, "pipelines", [])]
-    found = [m.evaluations for m in modules if hasattr(m, "evaluations")]
+    pipelines = [p for m in modules for p in _declared(m, "pipelines") or []]
+    found = [held for m in modules if (held := _declared(m, "evaluations")) is not None]
     if len(found) != 1:
         raise Refused(
             f"{len(found)} modules declare evaluations across {args.experiments}; "
@@ -421,6 +537,113 @@ def _experiments(
             "name per evaluation and one evaluation per name"
         )
     return pipelines, evaluations, modules
+
+
+def _declared(module: Any, attr: str) -> Any:
+    """A module's ``pipelines`` or ``evaluations``: its own, or its stage's when it
+    exposes a stage and not the attribute; None when it has neither.
+    """
+    if hasattr(module, attr):
+        return getattr(module, attr)
+    stage = getattr(module, "stage", None)
+    if not isinstance(stage, Stage):
+        return None
+    return stage.pipelines if attr == "pipelines" else stage.evaluations
+
+
+def _own_stage(module: Any) -> Stage | None:
+    """The module's stage when the run's lists come from it; None for a module
+    that declares ``pipelines`` or ``evaluations`` of its own.
+    """
+    stage = getattr(module, "stage", None)
+    declares = hasattr(module, "pipelines") or hasattr(module, "evaluations")
+    return stage if isinstance(stage, Stage) and not declares else None
+
+
+def _refuse_fits(
+    ledger: Ledger, module: Any, evaluations: list[Evaluation], root: pathlib.Path
+):
+    """Refuse to run an exploratory stage that would fit a model: it scores fits
+    that exist, and a fit changed since they were made is a search over fits.
+    """
+    stage = _own_stage(module)
+    if stage is None or not stage.exploratory:
+        return
+    planned: set[str] = set()
+    fits = sum(
+        runs.run(
+            ledger,
+            stage.under(evaluation),
+            evaluation,
+            code_root=root,
+            log=lambda line: None,
+            dry=True,
+            planned=planned,
+        ).fits_computed
+        for evaluation in evaluations
+    )
+    if fits:
+        raise Refused(
+            f"stage {stage.name} is exploratory and this run would fit {fits} "
+            "models. An exploratory stage scores fits that exist; a change to a "
+            "fit's code, data or environment since they were made refits them. "
+            "Run the fits in a deciding stage first"
+        )
+
+
+def _stage(module: Any, spec: str) -> Stage:
+    stage = getattr(module, "stage", None)
+    if not isinstance(stage, Stage):
+        raise Refused(f"{spec} declares no stage, an ml_lab.stages.Stage")
+    return stage
+
+
+def _fit_nominated(
+    ledger: Ledger, stage: Stage, result: stages.StageRead, root: pathlib.Path
+):
+    """Score the reference and the nominated treatment under the evaluation the
+    stage was read on and, when rows were appended since, under the one on the
+    longer dataset, which fits only the new windows. When the dataset holds rows
+    back, plan and score the two there, once. An exploratory stage scores what
+    it suggests on the rows it was read on and nothing else: it has no
+    nomination to test.
+    """
+    base = list(stage.replicates[stage.layout.reference].values())
+    moved = list(stage.nominated(result.read.chosen).values())
+    ours = stage.treatment(result.read.chosen).evaluation
+    wanted = [(stage.evaluation, base), (ours, moved)]
+    if stages.scoring_id(ours) == stages.scoring_id(stage.evaluation):
+        wanted = [(stage.evaluation, [*base, *moved])]
+
+    def score(evaluation: Evaluation, listed: list[Pipeline], where: str = ""):
+        report = runs.run(
+            ledger,
+            listed,
+            evaluation,
+            code_root=root,
+            log=lambda line: print(line, flush=True),
+        )
+        for name, error in report.failed.items():
+            print(f"lab read: {name} failed{where}: {error}")
+        if report.run:
+            print(f"run {report.run}: {_counts(report)}")
+
+    read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
+    newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
+    for held in dict.fromkeys((read_on,) if stage.exploratory else (read_on, newest)):
+        for declared, listed in wanted:
+            score(dataclasses.replace(declared, dataset_id=held), listed)
+    if stage.exploratory:
+        return
+    check = stages.plan_check(ledger, stage)
+    if check is None or stages.checked(ledger, stage) is not None:
+        return
+    for evaluation, listed in check:
+        score(evaluation, listed, " on the held-back rows")
+    found = stages.held_back(ledger, stage)
+    if found is not None:
+        span = f"{found.low:.4g} to {found.high:.4g}"
+        print(f"held-back rows: gain {found.gain:.4g} ({span})")
 
 
 def _code_root(module: Any) -> pathlib.Path:

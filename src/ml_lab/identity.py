@@ -94,7 +94,7 @@ def canonical(obj: Any, defaults: bool = False) -> Any:
             and not (not defaults and sourced and _at_default(f, getattr(obj, f.name)))
         }
         kind = f"{type(obj).__module__}:{type(obj).__qualname__}"
-        return {"__type__": kind, **fields}
+        return {"__type__": getattr(type(obj), "__declared_as__", kind), **fields}
     if isinstance(obj, dict):
         keys = {
             k if isinstance(k, str) else json.dumps([type(k).__name__, canonical(k)]): v
@@ -497,7 +497,7 @@ def _distribution(
 ) -> tuple[importlib.metadata.Distribution, str, str, bool, frozenset[str]] | None:
     """An installed distribution with its name, version, whether it is an editable
     install and the names it requires outside extras, read once per process, since a
-    run hashes the same metadata for every stage of every pipeline and an install does
+    run hashes the same metadata for every step of every pipeline and an install does
     not move while a process runs. None when nothing installed answers to the name.
     """
     try:

@@ -1,7 +1,7 @@
 """One pipeline's feature sets: computed once per feature id, probed for a lookahead,
 stored, and read on demand into the dataset its fits and predictions see.
 
-``Features`` is the feature side of a stage. It owns the pipeline's features
+``Features`` is the feature side of a pipeline's steps. It owns the pipeline's features
 functions and their ids, computes each set the log lacks behind the probe, and
 assembles the dataset with the feature columns. A dry run computes and probes a set
 too, so its ids are the real ones and a leak is refused before any fit, but keeps it
@@ -24,7 +24,7 @@ import pathlib
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -37,7 +37,7 @@ from ml_lab.ledger import Event, Ledger, Refused
 from ml_lab.provenance import lock_text
 
 if TYPE_CHECKING:
-    from ml_lab.stages import RunContext
+    from ml_lab.steps import RunContext
 
 PLANNED_DAYS = 7
 """How long a dry run's feature set waits under ``planned`` for a run to use it."""
@@ -58,11 +58,15 @@ class FeatureSet:
         The Parquet file they are read from; None in a dry run, which stores nothing.
     columns_id : str
         The id of the ordered columns' bytes.
+    prefixes : Mapping[str, str]
+        Per dataset this one extends, the id of the columns' bytes over that
+        dataset's rows: what a fit that reads no later row consumes.
     """
 
     columns: tuple[str, ...]
     path: pathlib.Path | None
     columns_id: str
+    prefixes: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 class Features:
@@ -71,7 +75,7 @@ class Features:
     Parameters
     ----------
     run : RunContext
-        What every stage of the run shares: the ledger, the dataset, the targets, the
+        What every pipeline of the run shares: the ledger, the dataset, the targets, the
         report, the dry flag and the run's cache of sets by feature id.
     name : str
         The pipeline's name, or id, for messages.
@@ -119,9 +123,11 @@ class Features:
         self.dists = identity.imported_dists(functions, run.root)
         self._featured: Dataset | None = None
 
-    def columns_id(self) -> str | None:
+    def columns_id(self, home: str | None = None) -> str | None:
         """The fit's feature input: the id of the ordered columns' bytes, computing the
-        features first when no run has, so a dry run's ids are the real ones.
+        features first when no run has, so a dry run's ids are the real ones. With
+        ``home``, a dataset this one extends, it is the id over that dataset's rows,
+        which is the id a fit under ``home`` had, so the fit is reused.
         """
         sets = self._sets()
         names = Counter(n for fs in sets for n in fs.columns)
@@ -130,7 +136,11 @@ class Features:
             raise Refused(
                 f"{self.name}: features functions name the same columns {twice}"
             )
-        return identity.content_hash([fs.columns_id for fs in sets]) if sets else None
+        if not sets:
+            return None
+        if home is None or home == self.run.evaluation.dataset_id:
+            return identity.content_hash([fs.columns_id for fs in sets])
+        return identity.content_hash([fs.prefixes[home] for fs in sets])
 
     def visible(self, cut: int) -> Dataset:
         """The dataset's first ``cut`` rows, with the feature columns read on demand
@@ -171,7 +181,12 @@ class Features:
         if event is not None:
             payload = event["payload"]
             path = self.run.ledger.blobs / payload["blob"]["sha"]
-            found = FeatureSet(tuple(payload["columns"]), path, payload["columns_id"])
+            prefixes = payload.get("prefix_ids") or {}
+            if any(ancestor not in prefixes for ancestor, _ in self.run.lineage):
+                prefixes = self._prefixes(rows_load(path).columns)
+            found = FeatureSet(
+                tuple(payload["columns"]), path, payload["columns_id"], prefixes
+            )
             self.run.report.features_reused += 1
             return self.run.features.setdefault(feature_id, found)
         if (
@@ -242,6 +257,7 @@ class Features:
                 "code_keys": identity.code_keys((function,), self.run.root),
                 "columns": list(columns),
                 "columns_id": columns_id,
+                "prefix_ids": self._prefixes(columns),
                 "probe_rows": probe_rows,
                 "duration_s": duration,
                 "blob": {"sha": sha, "format": formats.Format.PARQUET},
@@ -254,7 +270,12 @@ class Features:
             leftover.unlink(missing_ok=True)
         return self.run.features.setdefault(
             feature_id,
-            FeatureSet(tuple(columns), self.run.ledger.blobs / sha, columns_id),
+            FeatureSet(
+                tuple(columns),
+                self.run.ledger.blobs / sha,
+                columns_id,
+                self._prefixes(columns),
+            ),
         )
 
     def _keep(
@@ -263,9 +284,16 @@ class Features:
         """A dry run's set: counted as computed, planned, and kept for the process."""
         self.run.report.features_computed += 1
         self.run.planned.add(feature_id)
-        found = FeatureSet(tuple(columns), None, columns_id)
+        found = FeatureSet(tuple(columns), None, columns_id, self._prefixes(columns))
         _PLANNED_FEATURES[feature_id] = found
         return self.run.features.setdefault(feature_id, found)
+
+    def _prefixes(self, columns: Mapping[str, np.ndarray]) -> dict[str, str]:
+        """Per dataset this one extends, the columns' id over that dataset's rows."""
+        return {
+            ancestor: columns_hash({n: v[:rows] for n, v in columns.items()})
+            for ancestor, rows in self.run.lineage
+        }
 
     def _probe(
         self,
@@ -373,7 +401,7 @@ class Features:
             raise Refused(f"{self.name}: source changed during the run: {moved}; rerun")
 
 
-def columns_hash(columns: dict[str, np.ndarray]) -> str:
+def columns_hash(columns: Mapping[str, np.ndarray]) -> str:
     """The ordered columns' names, dtypes and bytes: what a fit consumes."""
     return identity.content_hash(
         [[n, str(v.dtype), identity.array_hash(v)] for n, v in columns.items()]

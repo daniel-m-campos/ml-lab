@@ -3,7 +3,7 @@
 A run owns the folds, the clock, the guards and the scorer. A pipeline's functions see
 the rows their slot may read, and the scorer's ``series`` sees the fold's test range
 with its predictions. Reading is SQL over the views in ``ml_lab.ledger``. The engine
-for one pipeline is ``ml_lab.stages``, the refusals ``ml_lab.guards``, the declaration
+for one pipeline is ``ml_lab.steps``, the refusals ``ml_lab.guards``, the declaration
 events ``ml_lab.declarations`` and the run's facts ``ml_lab.provenance``.
 
 Examples
@@ -26,6 +26,7 @@ import numpy as np
 
 from ml_lab import formats, identity, provenance
 from ml_lab.dataset import (
+    lineage,
     load,
     resolve,
 )
@@ -38,7 +39,7 @@ from ml_lab.declarations import (
     refuse_half_declared,
     refuse_unseen_class,
     scorer_functions,
-    stage_functions,
+    step_functions,
 )
 from ml_lab.experiment import Evaluation, Pipeline
 from ml_lab.guards import (
@@ -47,12 +48,13 @@ from ml_lab.guards import (
     refuse_held_out,
     refuse_lazy_imports,
     refuse_overlap,
+    refuse_prepared,
     refuse_unrevealed,
     series_array,
 )
 from ml_lab.ledger import Event, Ledger, Refused
 from ml_lab.splits import Fold
-from ml_lab.stages import RunContext, RunReport, load_predictions
+from ml_lab.steps import RunContext, RunReport, load_predictions
 
 # Public Functions ===================================================================
 
@@ -152,8 +154,8 @@ def run(
                 f
                 for pipeline in pipelines
                 for p in nested(pipeline)
-                for stage in stage_functions(p).values()
-                for f in stage
+                for step in step_functions(p).values()
+                for f in step
             ),
         ],
         root,
@@ -164,6 +166,9 @@ def run(
                 model = (p.fit, p.save, p.load)
                 shas = identity.import_shas([f for f in model if f is not None], root)
                 refuse_unseen_class(p.params, shas, root, "fit")
+            for step in p.prepared:
+                shas = identity.import_shas((step.function,), root)
+                refuse_unseen_class(step.params, shas, root, "preparation")
             shas = identity.import_shas((p.predict,), root)
             refuse_unseen_class(p.predict_config, shas, root, "predict")
             if p.postprocess is not None:
@@ -183,6 +188,12 @@ def run(
     refuse_external(evaluation, schedule, dataset.external_rows)
     refuse_held_out(
         evaluation, schedule, recorded["test_from"], recorded.get("val_from")
+    )
+    refuse_prepared(
+        [p for pipeline in pipelines for p in nested(pipeline)],
+        dataset.rows,
+        recorded["test_from"],
+        recorded.get("val_from"),
     )
     if evaluation.val:
         _refuse_unplanned(ledger, evaluation, pipelines)
@@ -225,6 +236,7 @@ def run(
         log,
         dry,
         set() if planned is None else planned,
+        lineage=lineage(ledger, evaluation.dataset_id),
     )
     for pipeline in pipelines:
         if not dry:
@@ -243,7 +255,7 @@ def run(
                     dry=True,
                     planned=set(),
                     features={},
-                    stages={},
+                    steps_of={},
                 )
                 _run_pipeline(quiet, schedule, pipeline)
             _run_pipeline(context, schedule, pipeline)
@@ -253,7 +265,7 @@ def run(
                 [f"{type(error).__name__}: {error}", *getattr(error, "__notes__", ())]
             )
             report.failed_ids.add(pipeline.id)
-            context.stages.clear()
+            context.steps_of.clear()
             if dry:
                 continue
             ledger.append(
@@ -274,11 +286,11 @@ def run(
 
 
 def _run_pipeline(context: RunContext, folds: list[Fold], pipeline: Pipeline):
-    stage = context.stage(pipeline)
+    steps = context.steps(pipeline)
     predictions: dict[str, str] = {}
     for index, fold in enumerate(folds):
-        fit_id = stage.fit(fold, index)
-        predictions[str(index)] = stage.predictions(fit_id, fold, index, fold.test)
+        fit_id = steps.fit(fold, index)
+        predictions[str(index)] = steps.predictions(fit_id, fold, index, fold.test)
     _score(context, folds, pipeline, predictions)
 
 
@@ -295,12 +307,13 @@ def _score(
     scorer_shas = identity.import_shas(scoring, context.root)
     dists = identity.imported_dists(scoring, context.root)
     lock = provenance.lock_text(dists)
+    scorer_keys = identity.code_keys(scoring, context.root)
     score_id = identity.content_hash(
         {
             "evaluation": evaluation.id,
             "pipeline": pipeline.id,
             "predictions": sorted(predictions.values()),
-            "scorer_keys": identity.code_keys(scoring, context.root),
+            "scorer_keys": scorer_keys,
             "env_lock": identity.bytes_hash(lock.encode()),
             "directions": evaluation.scorer.directions,
         }
@@ -339,12 +352,18 @@ def _score(
         raise Refused(
             f"scorer declares columns {list(names)}; its series has {columns.shape[1]}"
         )
+    if scorer.unit and scorer.unit not in names:
+        raise Refused(
+            f"scorer names {scorer.unit!r} as its unit's key, which is not among "
+            f"its columns {list(names)}"
+        )
     stored = {
         "sha": ledger.put_blob(
             formats.arrays_save(dict(zip(names, columns.T, strict=True)))
         ),
         "format": formats.Format.ARROW_ARRAYS,
         "fold_rows": [len(part) for part in parts],
+        "unit": scorer.unit or None,
     }
     try:
         ledger.append(
@@ -360,6 +379,7 @@ def _score(
                 "directions": evaluation.scorer.directions,
                 "series": stored,
                 "scorer_shas": scorer_shas,
+                "scorer_code": identity.content_hash(scorer_keys),
                 "test": evaluation.test,
                 "val": evaluation.val,
             },

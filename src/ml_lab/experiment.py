@@ -27,6 +27,7 @@ from typing import Any, cast
 import numpy as np
 
 from ml_lab import formats, identity
+from ml_lab._older import older
 from ml_lab.identity import Refused
 
 
@@ -58,12 +59,61 @@ class Scorer:
     columns : tuple[str, ...], optional
         Names for the series' columns, stored with the blob so it reads without the
         scorer's code; ``"0"``, ``"1"``, ... when absent. A count mismatch is refused.
+    unit : str, optional
+        The column of ``columns`` that is a scoring unit's key, as a number: a
+        date as days, a row index. ``ml_lab.stages.series`` returns it as each
+        row's ``unit``; without it a unit is known by its position in its fold.
     """
 
     series: Callable
     metrics: Callable = dataclasses.field(metadata={"label": True})
     directions: dict[str, str] = dataclasses.field(metadata={"label": True})
     columns: tuple[str, ...] = dataclasses.field(default=(), metadata={"label": True})
+    unit: str = dataclasses.field(default="", metadata={"label": True})
+
+
+TRAIN = "train"
+
+
+@dataclasses.dataclass(frozen=True)
+class Prepared:
+    """Something a fit is given that was computed over a declared range of rows.
+
+    A fit sees its fold's train rows and nothing else. A list of inputs chosen
+    once over a long history, or bin edges fixed once over every row, reads more
+    than that, and arrives as a constant in ``params`` with no record of the rows
+    it saw. Declared here, the rows are on record: the object enters the fit id,
+    each fit names what it was given, and ``fit_prepared`` lists whether the rows
+    reach outside the fit's train rows. ``Pipeline.prepare`` is the same thing in
+    short, for the commonest case.
+
+    Parameters
+    ----------
+    function : Callable
+        ``function(dataset, rows, params) -> object``, with ``dataset`` a
+        ``FitView`` blank outside ``rows``, the segments it may read. Built once
+        per function, params, dataset and rows within a run, frozen, and handed
+        as ``dataset.given[name]`` to the preparations declared after it, to
+        ``prepare`` and to ``fit``.
+    name : str
+        The key the fit reads it under.
+    rows : tuple[int, int] | str
+        ``"train"``: the fold's own train segments, so one is built per train
+        range. A ``(start, end)`` pair of row indices: that
+        range for every fold, so one is built for all of them.
+    params : Any
+        A frozen dataclass handed to the function.
+    reads_target : bool
+        Whether the function reads the target columns. Without it they are blank
+        in its view; with it the range must end before the dataset's val and
+        test rows.
+    """
+
+    function: Callable
+    name: str
+    rows: Any = TRAIN
+    params: Any = None
+    reads_target: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,7 +177,7 @@ class Pipeline:
         members' computed columns when every member declares the same functions.
     postprocess : Callable | None
         ``postprocess(predictions, dataset, rows, postprocess_config)``, the cheap
-        stateless stage after ``predict``: neutralise, clip, rank.
+        stateless step after ``predict``: neutralise, clip, rank.
     postprocess_config : Any
         A frozen dataclass for ``postprocess``; it enters the prediction id and not
         the fit's.
@@ -137,11 +187,18 @@ class Pipeline:
         fit's, so variants share fits.
     prepare : Callable | None
         ``prepare(dataset, train) -> object``, fit-time preprocessing pipelines
-        share: a binned booster dataset, an encoded matrix, built once per train
-        range, feature columns and prepare code within a run and handed to every
-        ``fit`` that declares it as ``dataset.prepared``, so pipelines that differ in
-        params pay for it once. It enters the fit id with ``fit``'s code and is not
-        recorded: a run rebuilds it. Its arrays are frozen; a fit must not change it.
+        share: a binned booster dataset, an encoded matrix. It is a ``Prepared``
+        in short: one over the fold's train rows that reads their targets, takes
+        no params and reaches ``fit`` as ``dataset.prepared``. Built last, so it is
+        given what ``prepared`` built, once per train range within a run, so
+        pipelines that differ in params pay for it once. It enters the fit id
+        with ``fit``'s code; a run rebuilds it. Its arrays are frozen; a fit must
+        not change it.
+    prepared : tuple[Prepared, ...]
+        What the fit is given that was computed over declared rows, each a
+        ``Prepared``: by default the fold's train rows, or one fixed range for
+        every fold, which may reach past a fold's train rows and is recorded as
+        doing so. Each enters the fit id, so a change of range refits.
     members : tuple[Pipeline, ...]
         A blend's members, whose fits and predictions are memoized on their own.
     name : str
@@ -161,6 +218,7 @@ class Pipeline:
     prepare: Callable | None = None
     members: tuple[Pipeline, ...] = ()
     name: str = dataclasses.field(default="", metadata={"label": True})
+    prepared: tuple[Prepared, ...] = ()
 
     def __post_init__(self):
         if isinstance(self.features, tuple) and len(self.features) < 2:
@@ -193,9 +251,20 @@ class Pipeline:
         return self.features if isinstance(self.features, tuple) else (self.features,)
 
     @property
+    def preparations(self) -> tuple[Prepared, ...]:
+        """What a fit is given, in the order it is built: ``prepared``, then
+        ``prepare`` as the preparation it is, one over the fold's train rows that
+        reads their targets and has no name.
+        """
+        if self.prepare is None:
+            return self.prepared
+        return (*self.prepared, Prepared(self.prepare, "", reads_target=True))
+
+    @property
     def functions(self) -> tuple[Callable, ...]:
-        stages = (
+        steps = (
             *self.feature_functions,
+            *(step.function for step in self.prepared),
             self.prepare,
             self.fit,
             self.predict,
@@ -203,7 +272,7 @@ class Pipeline:
             self.load,
             self.postprocess,
         )
-        own = tuple(s for s in stages if s is not None)
+        own = tuple(s for s in steps if s is not None)
         return own + tuple(s for m in self.members for s in m.functions)
 
     @property
@@ -524,6 +593,11 @@ def factorial(
     [(), ('shrunk',), ('wide',), ('shrunk', 'wide')]
     >>> pipelines = list(design.values())  # doctest: +SKIP
     """
+    older(
+        "factorial",
+        "declare the changes as the factors of an ml_lab.stages.Stage, which lays "
+        "out its own treatments",
+    )
     names = [v.name for v in variants]
     least = 3 if half else 2
     if len(variants) < least or "" in names or len(set(names)) < len(names):

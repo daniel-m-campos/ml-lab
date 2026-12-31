@@ -20,8 +20,8 @@ the fold metrics of its pipelines.
 
 Examples
 --------
->>> result = paired(ledger, score_a, score_b, "pnl", block_rows=500)  # doctest: +SKIP
->>> result.pooled_delta / result.se_block  # doctest: +SKIP
+>>> result = paired(ledger, score_a, score_b, "pnl", chunk_rows=500)  # doctest: +SKIP
+>>> result.pooled_delta / result.se_chunk  # doctest: +SKIP
 2.1
 >>> paired_sets(ledger, evaluation, "sharpe", seeds_b, seeds_a).t  # doctest: +SKIP
 1.7
@@ -49,18 +49,21 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
 from ml_lab import formats
+from ml_lab._older import older
 from ml_lab.dataset import Range
 from ml_lab.experiment import Pipeline
 from ml_lab.ledger import Event, Ledger, Refused
 
 RESAMPLES = 1000
 SEED = 0
+_STAGE = "declare an ml_lab.stages.Stage and read it once: lab register, run, read"
 ALPHA = 0.05
 POWER = 0.8
 KEEP, DROP, UNDECIDED = "keep", "drop", "undecided"
@@ -79,9 +82,10 @@ class Paired:
         The sum of the row differences, the first score's minus the second's.
     se_iid : float
         ``sqrt(n) * d.std(ddof=1)``: the standard error with independent rows.
-    se_block : float | None
-        The standard error by a paired block bootstrap over contiguous blocks of
-        ``block_rows`` rows; None without ``block_rows``.
+    se_chunk : float | None
+        The standard error by a paired bootstrap over contiguous chunks of
+        ``chunk_rows`` rows; None without ``chunk_rows``. ``se_block`` was its name
+        before 0.4.0 and goes in 0.5.0.
     fold_deltas : tuple[float, ...]
         The row differences summed within each of the first score's folds, so a
         finer-grained twin regroups into the house folds when the house score is
@@ -91,8 +95,13 @@ class Paired:
     n: int
     pooled_delta: float
     se_iid: float
-    se_block: float | None
+    se_chunk: float | None
     fold_deltas: tuple[float, ...]
+
+    @property
+    def se_block(self) -> float | None:
+        _warn_renamed("Paired.se_block", "se_chunk")
+        return self.se_chunk
 
 
 def paired(
@@ -100,15 +109,17 @@ def paired(
     score_a: str,
     score_b: str,
     column: str,
+    chunk_rows: int | None = None,
+    *,
     block_rows: int | None = None,
 ) -> Paired:
     """Pair one column of two scores' series row by row.
 
     Two scores of one evaluation, or of two evaluations with the same folds, pair as
     stored, overlapping test windows included. Two scores of different evaluations
-    pair when their folds' test ranges cover the same rows in row order. The block
-    bootstrap draws blocks with replacement ``RESAMPLES`` times under a fixed seed,
-    so one call returns one number; the last block may be short.
+    pair when their folds' test ranges cover the same rows in row order. The chunk
+    bootstrap draws chunks with replacement ``RESAMPLES`` times under a fixed seed,
+    so one call returns one number; the last chunk may be short.
 
     Parameters
     ----------
@@ -118,8 +129,10 @@ def paired(
         Score ids; the differences are ``score_a`` minus ``score_b``.
     column : str
         The series column to pair, as the scorer named it.
+    chunk_rows : int, optional
+        Rows per bootstrap chunk; None skips the chunk bootstrap.
     block_rows : int, optional
-        Rows per bootstrap block; None skips the block bootstrap.
+        The name of ``chunk_rows`` before 0.4.0; gone in 0.5.0.
 
     Returns
     -------
@@ -132,20 +145,27 @@ def paired(
         When a score or column is missing, the scores are on different datasets,
         their folds cover different rows, or the series differ in length.
     """
+    older(
+        "paired",
+        f"compare a candidate with the reference as a stage of one factor: {_STAGE}",
+    )
     (a, rows_a), (b, rows_b) = (_series(ledger, s, column) for s in (score_a, score_b))
     _refuse_unpaired(ledger, score_a, score_b, len(a), len(b))
     d = a - b
-    se_block = None
+    se_chunk = None
     if block_rows is not None:
-        sums = np.add.reduceat(d, np.arange(0, len(d), block_rows))
+        _warn_renamed("block_rows", "chunk_rows")
+        chunk_rows = block_rows
+    if chunk_rows is not None:
+        sums = np.add.reduceat(d, np.arange(0, len(d), chunk_rows))
         draws = np.random.default_rng(SEED).integers(
             0, len(sums), (RESAMPLES, len(sums))
         )
-        se_block = float(sums[draws].sum(axis=1).std(ddof=1))
+        se_chunk = float(sums[draws].sum(axis=1).std(ddof=1))
     cuts = np.cumsum([0, *rows_a[:-1]])
     folds = tuple(float(v) for v in np.add.reduceat(d, cuts))
     return Paired(
-        len(d), float(d.sum()), float(np.sqrt(len(d)) * d.std(ddof=1)), se_block, folds
+        len(d), float(d.sum()), float(np.sqrt(len(d)) * d.std(ddof=1)), se_chunk, folds
     )
 
 
@@ -193,9 +213,11 @@ def paired_metric(
     score_b: str,
     metrics: Callable[[np.ndarray], dict[str, float]],
     metric: str,
-    block_rows: int = 1,
+    chunk_rows: int = 1,
     resamples: int = RESAMPLES,
     alpha: float = ALPHA,
+    *,
+    block_rows: int | None = None,
 ) -> MetricPaired:
     """A paired bootstrap of one metric over two scores' stored series.
 
@@ -218,11 +240,13 @@ def paired_metric(
         numbers.
     metric : str
         The name to read from what ``metrics`` returns.
-    block_rows : int, optional
-        Rows per resampled block: 1 draws rows independently, more draws contiguous
-        blocks, for a series whose rows depend on their neighbours.
+    chunk_rows : int, optional
+        Rows per resampled chunk: 1 draws rows independently, more draws contiguous
+        chunks, for a series whose rows depend on their neighbours.
     resamples : int, optional
         How many resamples to draw.
+    block_rows : int, optional
+        The name of ``chunk_rows`` before 0.4.0; gone in 0.5.0.
     alpha : float, optional
         One minus the interval's level. Several comparisons on one val range share
         0.05 between them: pass the alpha ``lab run`` prints after a val run. Each
@@ -238,13 +262,37 @@ def paired_metric(
     ------
     Refused
         When ``paired`` would refuse the two scores, ``metrics`` does not return
-        ``metric``, ``block_rows`` is below 1, ``resamples`` below 2, ``alpha`` is
+        ``metric``, ``chunk_rows`` is below 1, ``resamples`` below 2, ``alpha`` is
         not strictly between 0 and 1 or leaves a tail of less than one draw, or the
         metric is not finite on the stored series or on a resample.
     """
-    if block_rows < 1 or resamples < 2:
+    older(
+        "paired_metric",
+        "lab read checks a stage's nomination on the held-back rows, as "
+        "ml_lab.stages.held_back",
+    )
+    if block_rows is not None:
+        _warn_renamed("block_rows", "chunk_rows")
+        chunk_rows = block_rows
+    return _paired_metric(
+        ledger, score_a, score_b, metrics, metric, chunk_rows, resamples, alpha
+    )
+
+
+def _paired_metric(
+    ledger: Ledger,
+    score_a: str,
+    score_b: str,
+    metrics: Callable[[np.ndarray], dict[str, float]],
+    metric: str,
+    chunk_rows: int = 1,
+    resamples: int = RESAMPLES,
+    alpha: float = ALPHA,
+) -> MetricPaired:
+    """``paired_metric`` without its warning: what a stage's held-back check runs."""
+    if chunk_rows < 1 or resamples < 2:
         raise Refused(
-            f"block_rows={block_rows} and resamples={resamples}: a block holds at "
+            f"chunk_rows={chunk_rows} and resamples={resamples}: a chunk holds at "
             "least one row and a spread needs at least two resamples"
         )
     _refuse_level(alpha=alpha)
@@ -279,7 +327,7 @@ def paired_metric(
             np.mean(
                 [
                     difference(
-                        _draw(random, int(lo), int(hi), block_rows), "a resample"
+                        _draw(random, int(lo), int(hi), chunk_rows), "a resample"
                     )
                     for lo, hi in folds
                 ]
@@ -366,6 +414,10 @@ def paired_sets(
         When a set is empty, a member has no latest score under the evaluation, or
         the members' scores do not share one set of folds.
     """
+    older(
+        "paired_sets",
+        f"give a stage its seeds, which it reads as replicates: {_STAGE}",
+    )
     if not pipelines or not references:
         raise Refused("paired_sets needs at least one pipeline id in each set")
     values = _fold_values(ledger, evaluation, metric, [*pipelines, *references])
@@ -518,6 +570,7 @@ def leave_one_out(
         scores do not share one set of folds, there is one fold, or the metric has
         no direction.
     """
+    older("leave_one_out", f"enter each change as a factor of a stage: {_STAGE}")
     _refuse_level(alpha=alpha)
     if not without or floor < 0:
         raise Refused(
@@ -626,6 +679,11 @@ def effects(
         has no latest score under the evaluation, or the scores do not share one
         set of folds.
     """
+    older(
+        "effects",
+        "the read of a registered stage gives the effect of each factor: lab read, "
+        "or ml_lab.stages.read",
+    )
     runs = [tuple(key) for key in design]
     factors = list(dict.fromkeys(name for key in sorted(runs, key=len) for name in key))
     levels = {f: np.array([1.0 if f in key else -1.0 for key in runs]) for f in factors}
@@ -756,6 +814,14 @@ def predictions(ledger: Ledger, evaluation: str, pipeline: str) -> Predictions:
 # Private Functions ====================================================================
 
 
+def _warn_renamed(old: str, new: str):
+    warnings.warn(
+        f"{old} is now {new}; the old name goes in 0.5.0",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
 def _direction(ledger: Ledger, evaluation: str, metric: str) -> str | None:
     """The direction of a metric under an evaluation, as its newest score has it."""
     rows = ledger.sql(
@@ -800,7 +866,7 @@ def _t_quantile(p: float, df: int) -> float:
 
 
 def _series(ledger: Ledger, score: str, column: str) -> tuple[np.ndarray, list[int]]:
-    arrays, fold_rows = _stored(ledger, score)
+    arrays, fold_rows = stored(ledger, score)
     if column not in arrays:
         raise Refused(f"score {score} stores series {list(arrays)}, not {column}")
     return arrays[column], fold_rows
@@ -810,18 +876,18 @@ def _table(ledger: Ledger, score: str) -> tuple[np.ndarray, list[int]]:
     """A score's whole series as its scorer returned it: ``(rows,)`` when it has one
     column, else ``(rows, c)`` in the stored column order.
     """
-    arrays, fold_rows = _stored(ledger, score)
+    arrays, fold_rows = stored(ledger, score)
     columns = list(arrays.values())
     table = columns[0] if len(columns) == 1 else np.column_stack(columns)
     return table, fold_rows
 
 
-def _stored(ledger: Ledger, score: str) -> tuple[dict[str, np.ndarray], list[int]]:
+def stored(ledger: Ledger, score: str) -> tuple[dict[str, np.ndarray], list[int]]:
     event = ledger.latest(Event.SCORE, score)
     if event is None:
         raise Refused(f"score {score} is not in {ledger.root}; pass a score id")
-    stored = event["payload"]["series"]
-    return formats.arrays_load(ledger.get_blob(stored["sha"])), stored["fold_rows"]
+    held = event["payload"]["series"]
+    return formats.arrays_load(ledger.get_blob(held["sha"])), held["fold_rows"]
 
 
 def _refuse_unpaired(ledger: Ledger, score_a: str, score_b: str, n_a: int, n_b: int):
@@ -841,15 +907,15 @@ def _refuse_unpaired(ledger: Ledger, score_a: str, score_b: str, n_a: int, n_b: 
         )
 
 
-def _draw(random: np.random.Generator, lo: int, hi: int, block_rows: int) -> np.ndarray:
+def _draw(random: np.random.Generator, lo: int, hi: int, chunk_rows: int) -> np.ndarray:
     """Rows ``lo`` to ``hi`` resampled with replacement, row by row or in contiguous
-    blocks of ``block_rows``, the last of which may be short.
+    chunks of ``chunk_rows``, the last of which may be short.
     """
-    if block_rows == 1:
+    if chunk_rows == 1:
         return random.integers(lo, hi, hi - lo)
-    starts = np.arange(lo, hi, block_rows)
+    starts = np.arange(lo, hi, chunk_rows)
     picked = starts[random.integers(0, len(starts), len(starts))]
-    return np.concatenate([np.arange(s, min(s + block_rows, hi)) for s in picked])
+    return np.concatenate([np.arange(s, min(s + chunk_rows, hi)) for s in picked])
 
 
 def _fold_values(

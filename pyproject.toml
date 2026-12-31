@@ -1,6 +1,6 @@
 [project]
 name = "ml-lab"
-version = "0.3.0"
+version = "0.4.0"
 description = "A local-first ledger for the lifecycle of experimentation on frozen, time-ordered datasets."
 requires-python = ">=3.12"
 license = "MIT"
@@ -9,7 +9,14 @@ authors = [{ name = "Daniel M Campos" }]
 dependencies = ["numpy>=1.26", "polars>=1.0"]
 
 [project.optional-dependencies]
-dev = ["kaggle>=2", "pytest>=8", "ruff>=0.6", "scikit-learn>=1.5"]
+dev = [
+    "kaggle>=2",
+    "pytest>=8",
+    "ruff>=0.6",
+    "scikit-learn>=1.5",
+    "statsmodels>=0.14",
+]
+mixed = ["statsmodels>=0.14"]
 
 [project.scripts]
 lab = "ml_lab.cli:main"
@@ -23,6 +30,9 @@ packages = ["src/ml_lab"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:.* is the older analysis path:DeprecationWarning",
+]
 
 [tool.pyright]
 include = ["src", "tests"]

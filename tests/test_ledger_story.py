@@ -65,7 +65,7 @@ from ml_lab.dataset import (
 from ml_lab.experiment import Evaluation, Pipeline, Scorer
 from ml_lab.ledger import SCHEMA_VERSION, VIEWS_VERSION, Event, Ledger, Refused
 from ml_lab.panel import Panel
-from ml_lab.stages import load_predictions
+from ml_lab.steps import load_predictions
 from tests import synthetic
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -503,14 +503,19 @@ def test_the_package_exports_what_a_project_imports():
     assert sorted(ml_lab.__all__) == [
         "Dataset",
         "Evaluation",
+        "Factor",
         "FitView",
         "Fitted",
         "Fold",
         "Ledger",
         "Pipeline",
+        "Prepared",
         "Range",
+        "Response",
+        "Rule",
         "Scorer",
         "Segments",
+        "Stage",
         "changes",
         "effects",
         "factorial",
@@ -942,7 +947,7 @@ def test_the_schedule_is_embargoed_and_stored_once_in_the_evaluation_event(
 def test_row_splits_make_disjoint_embargoed_folds(ledger, dataset):
     data = load(ledger, dataset)
     n = data.rows
-    folds = splits.BlockedKFold(n_splits=4, embargo_rows=10).folds(data)
+    folds = splits.ContiguousKFold(n_splits=4, embargo_rows=10).folds(data)
     assert [f.label for f in folds] == [f"block {i}" for i in range(4)]
     assert folds[0].train == ((folds[0].test[1] + 10, n),)
     middle = folds[1]
@@ -960,7 +965,7 @@ def test_row_splits_cut_on_timestamp_boundaries():
         "timedelta64[s]"
     )
     dataset = Dataset({"x": np.zeros(70)}, np.repeat(stamps, 7))
-    folds = splits.BlockedKFold(n_splits=3).folds(dataset)
+    folds = splits.ContiguousKFold(n_splits=3).folds(dataset)
     assert [f.test for f in folds] == [(0, 21), (21, 42), (42, 70)]
     (hold,) = splits.Holdout(0.75).folds(dataset)
     assert hold.train == ((0, 49),) and hold.test == (49, 70)
@@ -970,7 +975,7 @@ def test_row_splits_cut_on_timestamp_boundaries():
     assert splits.Holdout(0.75).folds(bare)[0].train == ((0, 52),)
     assert splits.Holdout(52).folds(bare) == splits.Holdout(0.75).folds(bare)
     assert splits.Holdout(49).folds(dataset) == splits.Holdout(0.75).folds(dataset)
-    blocks = splits.BlockedKFold(n_splits=3, train_size=49).folds(dataset)
+    blocks = splits.ContiguousKFold(n_splits=3, train_size=49).folds(dataset)
     assert [f.test for f in blocks] == [(0, 14), (14, 28), (28, 49)]
     with pytest.raises(Refused, match="a fraction, or an int count of rows"):
         splits.Holdout(True).folds(bare)
@@ -979,7 +984,7 @@ def test_row_splits_cut_on_timestamp_boundaries():
 def test_a_grouped_split_cuts_on_group_starts_and_refuses_a_recurring_group():
     groups = np.repeat([3, 1, 4, 5, 9], [7, 13, 5, 11, 4])
     dataset = Dataset({"g": groups, "x": np.zeros(40)})
-    folds = splits.BlockedKFold(n_splits=3, group="g").folds(dataset)
+    folds = splits.ContiguousKFold(n_splits=3, group="g").folds(dataset)
     assert [f.test for f in folds] == [(0, 7), (7, 25), (25, 40)]
     (hold,) = splits.Holdout(0.6, group="g").folds(dataset)
     assert hold.train == ((0, 20),) and hold.test == (20, 40)
@@ -990,26 +995,26 @@ def test_a_grouped_split_cuts_on_group_starts_and_refuses_a_recurring_group():
 
 def test_a_kfold_stops_where_holdout_cuts_and_keeps_its_id(ledger, dataset):
     data = load(ledger, dataset)
-    folds = splits.BlockedKFold(n_splits=5, train_size=0.8).folds(data)
+    folds = splits.ContiguousKFold(n_splits=5, train_size=0.8).folds(data)
     (hold,) = splits.Holdout(train_size=0.8).folds(data)
     ends = [hi for f in folds for _, hi in [*f.train, f.test]]
     assert max(ends) == hold.train[0][1]
     assert identity.content_hash(
-        splits.BlockedKFold(n_splits=5)
-    ) == identity.content_hash(splits.BlockedKFold(n_splits=5, train_size=1.0))
+        splits.ContiguousKFold(n_splits=5)
+    ) == identity.content_hash(splits.ContiguousKFold(n_splits=5, train_size=1.0))
 
 
 def test_a_kfold_tiles_the_rows_after_the_external_rows_and_never_scores_it():
     dataset = Dataset({"x": np.zeros(70)}, external_rows=10)
-    folds = splits.BlockedKFold(n_splits=3).folds(dataset)
+    folds = splits.ContiguousKFold(n_splits=3).folds(dataset)
     assert [f.test for f in folds] == [(10, 30), (30, 50), (50, 70)]
     assert all(f.train[0][0] == 0 and f.train[0][1] >= 10 for f in folds)
-    plain = splits.BlockedKFold(n_splits=3).folds(Dataset({"x": np.zeros(60)}))
+    plain = splits.ContiguousKFold(n_splits=3).folds(Dataset({"x": np.zeros(60)}))
     assert [(lo - 10, hi - 10) for f in folds for lo, hi in [f.test]] == [
         f.test for f in plain
     ]
     with pytest.raises(Refused, match="inside the dataset's 10 external rows"):
-        splits.BlockedKFold(n_splits=3, train_size=10).folds(dataset)
+        splits.ContiguousKFold(n_splits=3, train_size=10).folds(dataset)
 
 
 def test_the_out_of_fold_cut_skips_the_external_rows_and_trains_on_it():
@@ -1077,7 +1082,7 @@ def test_an_evaluation_that_scores_an_external_row_is_refused(ledger):
 
 def test_a_fit_reads_the_external_rows_on_its_view(ledger):
     dataset, n = _headed(ledger)
-    split = splits.BlockedKFold(n_splits=3)
+    split = splits.ContiguousKFold(n_splits=3)
     folds = split.folds(load(ledger, dataset))
     assert folds[0].test[0] == 200 and folds[-1].test[1] == n
     headed = dataclasses.replace(
@@ -1100,7 +1105,7 @@ def test_a_fit_with_features_reads_the_external_rows_on_its_view(ledger):
     assert splits.external(rows, train) == ((0, 200),)
     assert splits.judged(rows, ((0, 150),)) == ()
     assert splits.external(rows, ((250, n),)) == ()
-    split = splits.BlockedKFold(n_splits=3)
+    split = splits.ContiguousKFold(n_splits=3)
     headed = dataclasses.replace(synthetic.ridge(0), fit=synthetic.headed_fit)
     featured = synthetic.featured(headed, synthetic.doubled_f0, "headed_x2")
     assert not _run(ledger, synthetic.evaluation(dataset, split=split), featured).failed
@@ -1633,7 +1638,7 @@ def rows_known_predict(model, dataset: Dataset, rows: Range) -> np.ndarray:
 def test_a_fit_and_an_in_sample_member_see_no_column_outside_the_train_segments(
     ledger, dataset
 ):
-    evaluation = synthetic.evaluation(dataset, split=splits.BlockedKFold(n_splits=3))
+    evaluation = synthetic.evaluation(dataset, split=splits.ContiguousKFold(n_splits=3))
     (lo, hi) = evaluation.split.folds(load(ledger, dataset))[1].test
     memo = dataclasses.replace(
         synthetic.ridge(0), fit=memorised_f0_fit, predict=rows_known_predict
@@ -1652,7 +1657,7 @@ def test_a_fit_and_an_in_sample_member_see_no_column_outside_the_train_segments(
 
 
 def test_a_kfold_fit_that_memorizes_labels_replays_none(ledger, dataset):
-    evaluation = synthetic.evaluation(dataset, split=splits.BlockedKFold(n_splits=3))
+    evaluation = synthetic.evaluation(dataset, split=splits.ContiguousKFold(n_splits=3))
     peek = dataclasses.replace(
         synthetic.ridge(0),
         name="peek",
@@ -3561,16 +3566,34 @@ def test_paired_sums_the_row_differences_of_two_scores(ledger, dataset, evaluati
     d = series[a] - series[b]
     assert result.n == len(d) and np.isclose(result.pooled_delta, row["pooled_delta"])
     assert np.isclose(result.se_iid, np.sqrt(len(d)) * d.std(ddof=1))
-    assert result.se_block is None
-    blocked = ml_lab.paired(ledger, a, b, "pnl", 1).se_block
+    assert result.se_chunk is None
+    blocked = ml_lab.paired(ledger, a, b, "pnl", 1).se_chunk
     assert blocked is not None and np.isclose(blocked, result.se_iid, 0.1)
     blocked = ml_lab.paired(ledger, a, b, "pnl", 500)
-    assert blocked.se_block == ml_lab.paired(ledger, a, b, "pnl", 500).se_block
+    assert blocked.se_chunk == ml_lab.paired(ledger, a, b, "pnl", 500).se_chunk
+    with pytest.warns(DeprecationWarning, match="block_rows is now chunk_rows"):
+        renamed = ml_lab.paired(ledger, a, b, "pnl", block_rows=500)
+    with pytest.warns(DeprecationWarning, match="se_block is now se_chunk"):
+        assert renamed.se_block == blocked.se_chunk
     holdout = synthetic.evaluation(dataset, split=splits.Holdout(0.7))
     _run(ledger, holdout, synthetic.ridge(1))
     other = _latest(ledger, holdout)["ridge_1m"]
     with pytest.raises(Refused, match="cover different rows"):
         ml_lab.paired(ledger, a, other, "pnl")
+
+
+def test_a_renamed_split_keeps_its_ids_and_its_old_name_for_a_release():
+    with pytest.warns(DeprecationWarning, match="BlockedKFold is now ContiguousKFold"):
+        old = splits.BlockedKFold
+    assert old is splits.ContiguousKFold
+    declared = identity.canonical(splits.ContiguousKFold(5, embargo_rows=3))
+    assert declared == {
+        "__type__": "ml_lab.splits:BlockedKFold",
+        "n_splits": 5,
+        "embargo_rows": 3,
+    }
+    with pytest.raises(AttributeError, match="has no attribute 'KFold'"):
+        splits.KFold  # noqa: B018
 
 
 def _sharpe(series: np.ndarray) -> dict[str, float]:
@@ -5014,3 +5037,22 @@ def test_a_planned_feature_file_that_cannot_be_read_is_recomputed(
     assert not report.failed and report.features_computed == 1
     assert synthetic.FEATURE_CALLS.count(load(ledger, dataset).rows) == 1
     assert _count(ledger, "event_feature") == 1 and not list(planned.iterdir())
+
+
+def test_the_older_analysis_path_warns_and_names_the_stage():
+    none: Any = None
+    calls = {
+        "factorial": lambda: ml_lab.factorial(none),
+        "paired": lambda: ml_lab.paired(none, "a", "b", "x"),
+        "paired_metric": lambda: ml_lab.paired_metric(none, "a", "b", none, "x"),
+        "paired_sets": lambda: ml_lab.paired_sets(none, "e", "m", [], []),
+        "leave_one_out": lambda: ml_lab.leave_one_out(none, "e", "m", "p", {}, 0.0),
+        "effects": lambda: ml_lab.effects(none, "e", "m", {}),
+    }
+    for name, call in calls.items():
+        with pytest.warns(DeprecationWarning, match=f"{name} is the older") as caught:
+            with pytest.raises((Refused, AttributeError, TypeError)):
+                call()
+        assert "goes in 0.5.0" in str(caught[0].message)
+        assert "tage" in str(caught[0].message)
+        assert caught[0].filename == __file__

@@ -289,6 +289,9 @@ class FitView:
         ``embargo_rows`` what ``splits.inner_split`` purges by.
     prepared : Any
         What the pipeline's ``prepare`` built for this train range; None without one.
+    given : Mapping[str, Any]
+        What the preparations of ``Pipeline.prepared`` built so far, by name, each
+        computed over the rows it declared.
     """
 
     data: Dataset
@@ -296,6 +299,7 @@ class FitView:
     embargo_rows: int = 0
     embargo_timestamps: int = 0
     prepared: Any = None
+    given: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def __repr__(self) -> str:
         return f"FitView({self.data!r}, train={self.train})"
@@ -402,7 +406,7 @@ def stratified_order(y: np.ndarray, seed: int = 0) -> np.ndarray:
     """A row permutation that shuffles each class and interleaves the classes in
     proportion, so every contiguous block of the reordered rows holds each class in
     its share: rows sort by rank within their class over the class size, ties by
-    class. Reorder the rows before ``record`` and a ``BlockedKFold`` is stratified.
+    class. Reorder the rows before ``record`` and a ``ContiguousKFold`` is stratified.
     """
     classes = np.unique(y, return_inverse=True)[1]
     shuffled = np.random.default_rng(seed).permutation(len(classes))
@@ -593,6 +597,7 @@ def record(
         _refuse_other_recipe(before, dataset_id, canonical)
         return dataset_id
     sha = ledger.put_blob(rows_save(dataset))
+    earlier = _extended(ledger, dataset, source, labels, test, external, val)
     payload = {
         "source": source,
         "window": window,
@@ -602,9 +607,73 @@ def record(
         "external_rows": external,
         "val_from": val,
         "blob": {"sha": sha, "format": formats.Format.PARQUET},
+        **({"extends": earlier} if earlier else {}),
     }
     ledger.append(Event.DATASET, dataset_id, dataset_id, payload, id=dataset_id)
     return dataset_id
+
+
+def lineage(ledger: Ledger, dataset_id: str) -> tuple[tuple[str, int], ...]:
+    """The datasets a dataset extends, oldest first, each with its row count.
+
+    A dataset extends an earlier one of its source when its first rows are that
+    dataset's rows, byte for byte: the same history with later rows appended.
+    ``record`` finds and records the link. A fit that reads only rows an ancestor
+    holds is keyed by that ancestor, so appending rows refits nothing that was
+    fitted before, and the windows already scored keep their predictions.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The ledger holding the datasets.
+    dataset_id : str
+        The full dataset id.
+
+    Returns
+    -------
+    tuple[tuple[str, int], ...]
+        ``(dataset id, rows)`` per ancestor; empty for a dataset that extends none.
+    """
+    chain: list[tuple[str, int]] = []
+    at = ledger.event(Event.DATASET, dataset_id)["payload"].get("extends")
+    while at:
+        chain.append((at["dataset"], int(at["rows"])))
+        at = ledger.event(Event.DATASET, at["dataset"])["payload"].get("extends")
+    return tuple(reversed(chain))
+
+
+def _extended(
+    ledger: Ledger,
+    dataset: Dataset,
+    source: str,
+    labels: Mapping[str, Any],
+    test: int | None,
+    external: int,
+    val: int | None,
+) -> dict[str, Any] | None:
+    """The newest earlier dataset of the source whose rows are this one's first
+    rows, with the same targets and external rows; None when there is none, or when
+    either has a test or val range, whose rows a later ingest would move.
+    """
+    if test is not None or val is not None:
+        return None
+    stored = json.loads(json.dumps(labels, default=identity.canonical))
+    events = [
+        e for e in ledger.events(type=Event.DATASET) if e["payload"]["source"] == source
+    ]
+    for event in reversed(events):
+        held = event["payload"]
+        rows = int(held["rows"])
+        fits = (
+            rows < dataset.rows
+            and held.get("test_from") is None
+            and held.get("val_from") is None
+            and int(held.get("external_rows") or 0) == external
+            and held["recipe"]["targets"] == stored
+        )
+        if fits and data_id(dataset.upto(rows), labels, None, external) == event["id"]:
+            return {"dataset": event["id"], "rows": rows}
+    return None
 
 
 def _refuse_other_recipe(before: dict[str, Any], dataset_id: str, recipe: Any):

@@ -14,7 +14,7 @@ Examples
 --------
 >>> WalkForward(1000, 500, test_rows=500).folds(dataset)[1].test  # doctest: +SKIP
 (1500, 2000)
->>> BlockedKFold(n_splits=5, embargo_rows=600).folds(dataset)[2].label  # doctest: +SKIP
+>>> ContiguousKFold(5, embargo_rows=600).folds(dataset)[2].label  # doctest: +SKIP
 'block 2'
 >>> inner, valid = inner_split(dataset, train, 0.1)  # inside fit  # doctest: +SKIP
 >>> inner, valid = inner_split(dataset, judged(dataset, train), 0.1)  # doctest: +SKIP
@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import warnings
+from typing import ClassVar
 
 import numpy as np
 
@@ -34,6 +36,19 @@ from ml_lab.dataset import Dataset, FitView, Range, Segments, known_before
 from ml_lab.identity import Refused
 
 OOF_SPLITS = 5
+
+
+def __getattr__(name: str) -> type[ContiguousKFold]:
+    """``BlockedKFold``, the name of ``ContiguousKFold`` before 0.4.0; gone in 0.5.0."""
+    if name != "BlockedKFold":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warnings.warn(
+        "ml_lab.splits.BlockedKFold is now ContiguousKFold, with the same ids; the "
+        "old name goes in 0.5.0",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return ContiguousKFold
 
 
 @dataclasses.dataclass(frozen=True)
@@ -194,7 +209,7 @@ class CalendarWalkForward:
 
 
 @dataclasses.dataclass(frozen=True)
-class BlockedKFold:
+class ContiguousKFold:
     """``n_splits`` contiguous blocks over the first ``train_size`` of rows, the rows
     ``Holdout(train_size)`` trains on; each is scored once with the rest as train.
     ``train_size`` is a fraction of the rows, or an int, that many rows, so a test
@@ -204,7 +219,12 @@ class BlockedKFold:
     the first row of its group, so no group is split. The dataset's external rows
     are train in every fold and never scored: the blocks tile the rows after them,
     so they match a split of the judged rows alone row for row.
+
+    The class was ``BlockedKFold`` until 0.4.0 and still hashes under that name, so
+    every evaluation declared with either name keeps its id.
     """
+
+    __declared_as__: ClassVar[str] = "ml_lab.splits:BlockedKFold"
 
     n_splits: int
     embargo_rows: int = 0

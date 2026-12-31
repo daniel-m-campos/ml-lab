@@ -18,6 +18,7 @@ from ml_lab.experiment import (
     Evaluation,
     Fitted,
     Pipeline,
+    Prepared,
     Scorer,
     changes,
     factorial,
@@ -27,7 +28,9 @@ from ml_lab.experiment import (
     rank_blend,
 )
 from ml_lab.ledger import Ledger, note
+from ml_lab.reads import Rule
 from ml_lab.splits import Fold, inner_split
+from ml_lab.stages import Factor, Response, Stage
 
 __version__ = importlib.metadata.version("ml-lab")
 __all__ = [
@@ -36,6 +39,7 @@ __all__ = [
     "Dataset",
     "record",
     "Pipeline",
+    "Prepared",
     "Scorer",
     "Evaluation",
     # writing a pipeline's functions
@@ -52,6 +56,11 @@ __all__ = [
     "factorial",
     "changes",
     "pipeline_fields",
+    # declaring a stage: a design registered before its runs and read once
+    "Stage",
+    "Factor",
+    "Response",
+    "Rule",
     # reading the log back
     "load",
     "predictions",
