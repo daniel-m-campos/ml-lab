@@ -256,7 +256,7 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     reference = _reference(pipelines, args.reference)
     home = next(m for m in modules if _declared(m, "evaluations") is not None)
     root = _code_root(home)
-    paired = _paired(home)
+    paired = _own_stage(home)
     if not args.dry_run:
         _refuse_fits(ledger, home, evaluations, root)
     failed: dict[str, str] = {}
@@ -551,16 +551,13 @@ def _declared(module: Any, attr: str) -> Any:
     return stage.pipelines if attr == "pipelines" else stage.evaluations
 
 
-def _paired(module: Any) -> Stage | None:
-    """The module's stage when it pairs pipelines with evaluations: one whose
-    scorer's factors give it several evaluations, each scoring only the pipelines
-    of its own treatments. None for a module that declares its own lists.
+def _own_stage(module: Any) -> Stage | None:
+    """The module's stage when the run's lists come from it; None for a module
+    that declares ``pipelines`` or ``evaluations`` of its own.
     """
     stage = getattr(module, "stage", None)
     declares = hasattr(module, "pipelines") or hasattr(module, "evaluations")
-    if not isinstance(stage, Stage) or declares or not stage.scored:
-        return None
-    return stage
+    return stage if isinstance(stage, Stage) and not declares else None
 
 
 def _refuse_fits(
@@ -569,9 +566,8 @@ def _refuse_fits(
     """Refuse to run an exploratory stage that would fit a model: it scores fits
     that exist, and a fit changed since they were made is a search over fits.
     """
-    stage = getattr(module, "stage", None)
-    declares = hasattr(module, "pipelines") or hasattr(module, "evaluations")
-    if not isinstance(stage, Stage) or declares or not stage.exploratory:
+    stage = _own_stage(module)
+    if stage is None or not stage.exploratory:
         return
     planned: set[str] = set()
     fits = sum(
@@ -618,27 +614,8 @@ def _fit_nominated(
     wanted = [(stage.evaluation, base), (ours, moved)]
     if stages.scoring_id(ours) == stages.scoring_id(stage.evaluation):
         wanted = [(stage.evaluation, [*base, *moved])]
-    read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
-    newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
-    for held in dict.fromkeys((read_on,) if stage.exploratory else (read_on, newest)):
-        for declared, listed in wanted:
-            report = runs.run(
-                ledger,
-                listed,
-                dataclasses.replace(declared, dataset_id=held),
-                code_root=root,
-                log=lambda line: print(line, flush=True),
-            )
-            for name, error in report.failed.items():
-                print(f"lab read: {name} failed: {error}")
-            if report.run:
-                print(f"run {report.run}: {_counts(report)}")
-    if stage.exploratory:
-        return
-    check = stages.plan_check(ledger, stage)
-    if check is None or stages.checked(ledger, stage) is not None:
-        return
-    for evaluation, listed in check:
+
+    def score(evaluation: Evaluation, listed: list[Pipeline], where: str = ""):
         report = runs.run(
             ledger,
             listed,
@@ -647,7 +624,22 @@ def _fit_nominated(
             log=lambda line: print(line, flush=True),
         )
         for name, error in report.failed.items():
-            print(f"lab read: {name} failed on the held-back rows: {error}")
+            print(f"lab read: {name} failed{where}: {error}")
+        if report.run:
+            print(f"run {report.run}: {_counts(report)}")
+
+    read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
+    newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
+    for held in dict.fromkeys((read_on,) if stage.exploratory else (read_on, newest)):
+        for declared, listed in wanted:
+            score(dataclasses.replace(declared, dataset_id=held), listed)
+    if stage.exploratory:
+        return
+    check = stages.plan_check(ledger, stage)
+    if check is None or stages.checked(ledger, stage) is not None:
+        return
+    for evaluation, listed in check:
+        score(evaluation, listed, " on the held-back rows")
     found = stages.held_back(ledger, stage)
     if found is not None:
         span = f"{found.low:.4g} to {found.high:.4g}"
