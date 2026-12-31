@@ -209,7 +209,7 @@ stage = ml_lab.Stage(
 
 ```
 lab register project/screen.py                        # before any treatment: prints the design, what it aliases and the power table
-lab run project/screen.py                             # fits the stage's pipelines under its evaluation
+lab run project/screen.py                             # fits the stage's pipelines, each treatment under its own evaluation
 lab read project/screen.py --report screen.html       # the one read, then the report; again prints the recorded read
 ```
 
@@ -217,13 +217,21 @@ lab read project/screen.py --report screen.html       # the one read, then the r
 
 **Factors.** A numeric factor is declared by the params field it moves, the value at the reference and the step, so a pipeline can be built at any level and each level is recorded in absolute units. A categorical factor lists its options. One factor is a candidate against the reference.
 
-**Terms.** `"main"` fits the main effects, for a screen. `"interactions"` adds the two-factor interactions. `"quadratic"` adds the squared terms of the numeric factors and needs the axial treatments `ml_lab.designs.composite` adds. What a design cannot separate is named as aliased before the run.
+**Factors of the scorer.** When the scorer is a simulation with rules of its own, a rule is a factor too: `Factor("threshold", scorer_field="threshold", centre=0.08, step=2.0, scale="log")` moves a field of the evaluation's `scorer_params`. It can be crossed with the pipeline's factors in one stage. Treatments that differ in the scorer alone share their fits, so they cost a score each. A study's stages and its count of looks are kept by its folds, whatever the scorer or its settings.
+
+**Terms.** `"main"` fits the main effects, for a screen. `"interactions"` adds the two-factor interactions. `"quadratic"` adds the squared terms of the numeric factors and needs the axial treatments `ml_lab.designs.composite` adds. What a design cannot separate is named as aliased before the run. For more than three levels of a factor, declare it `grid=True` and lay the stage out with `ml_lab.designs.grid` or `listed`; the report then prints each level's own gain beside the fitted terms.
 
 **The read.** Each block is fitted by least squares, and an effect's standard error is its scatter across blocks. The read picks the moves that clear the threshold, then makes that same choice again under every sign pattern of the blocks, so the statistic is judged against a null that includes the choosing. The report also splits the noise into its sources: between seeds, between blocks, and how much each effect differs from block to block. A later stage's power table carries those numbers forward, so only a study's first stage names its spread.
 
 **The test of a nomination.** A treatment is chosen and judged on the same rows, so the outcome is worded `nominated on all days`, or `on all rows`, and its test lies elsewhere. With a clock it is the days that come later: `lab ingest` records a dataset that extends the earlier one, only the new windows are fitted, and `lab read` prints the nomination on them. Without a clock the study chooses at ingest. Hold a val range back with `record(val_from=...)` and `lab read` scores the reference and the nominated treatment on it once. Hold nothing back and the report states the narrower claim.
 
+**Exploring.** A stage declared `exploratory=True` may be registered again with treatments added and read once per registration. It is allowed only where it fits nothing, every read is a counted look, and it nominates nothing: what it suggests enters a deciding stage as a treatment, and that stage's check is its test.
+
+**The series.** `ml_lab.stages.series(ledger, stage)` returns a read stage's stored series, one row per treatment, seed, block and scoring unit, for figures that are functions of the units: a worst day, a drawdown, a ratio of two sums.
+
 **When a fit does not come back.** `lab read --uneven` reads the stage on the scores it has and the report names what was missing.
+
+**Rows a fit did not train on.** A list of inputs chosen once over a long history reads more than a fold's train rows. Declare it as `Pipeline(prepared=(Prepared(choose, "inputs", rows=(0, 50_000)),))`: the fit reads it as `dataset.given["inputs"]`, the `fit_prepared` view lists the range beside each fit's train end, and a stage's report names the treatments that looked ahead.
 
 **The next stage.** The report gives the fitted coefficients with their standard errors, and `ml_lab.mixed.table(ledger, stage)` gives every row with each factor's level in absolute units. Where to move next, a step along the gradient or a new centre, is planned by hand from those.
 
