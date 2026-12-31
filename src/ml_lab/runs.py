@@ -341,12 +341,18 @@ def _score(
         raise Refused(
             f"scorer declares columns {list(names)}; its series has {columns.shape[1]}"
         )
+    if scorer.unit and scorer.unit not in names:
+        raise Refused(
+            f"scorer names {scorer.unit!r} as its unit's key, which is not among "
+            f"its columns {list(names)}"
+        )
     stored = {
         "sha": ledger.put_blob(
             formats.arrays_save(dict(zip(names, columns.T, strict=True)))
         ),
         "format": formats.Format.ARROW_ARRAYS,
         "fold_rows": [len(part) for part in parts],
+        "unit": scorer.unit or None,
     }
     try:
         ledger.append(

@@ -201,14 +201,10 @@ def table(
     fit = _model(stage, scores)
     registered = stages.registration(ledger, stage)
     weights = {w["label"]: w["days"] for w in registered["windows"]}
-    values = {held["name"]: _values(held) for held in registered["factors"]}
+    values = stages.absolute(registered)
     rows: list[dict[str, Any]] = []
     for i, seeds in enumerate(scores):
-        said = registered["treatments"][i]["said"]
-        absolute = {
-            f"{name} value": _absolute(values[name], int(level), said[name])
-            for name, level in zip(stage.layout.factors, levels[i], strict=True)
-        }
+        absolute = {f"{name} value": level for name, level in values[i].items()}
         coded = dict(zip(fit.labels[1:], map(float, fit.design[i, 1:]), strict=True))
         plot = "|".join(
             str(int(level))
@@ -410,28 +406,6 @@ def _model(stage: Stage, scores: Sequence[Mapping[int, Any]]) -> Model:
     """
     held = np.array([bool(seeds) for seeds in scores])
     return model(stage.layout, stage.terms, None if held.all() else held)
-
-
-def _values(factor: Mapping[str, Any]) -> dict[int, float] | None:
-    """A registered factor's levels as numbers, by level index with the reference
-    at 0, when every level moves one field to a number; None otherwise.
-    """
-    fields = factor["fields"]
-    if len(fields) != 1:
-        return None
-    held = {0: factor["reference"].get(fields[0])}
-    held |= {
-        int(code): level.get(fields[0]) for code, level in factor["levels"].items()
-    }
-    if not all(
-        isinstance(v, (int, float)) and not isinstance(v, bool) for v in held.values()
-    ):
-        return None
-    return {code: float(value) for code, value in held.items()}
-
-
-def _absolute(numbers: dict[int, float] | None, level: int, said: str) -> float | str:
-    return said if numbers is None else numbers[level]
 
 
 def _named(stage: Stage, factor: str, level: int) -> str:

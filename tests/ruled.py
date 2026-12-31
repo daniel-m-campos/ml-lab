@@ -58,7 +58,11 @@ def totals(series: np.ndarray) -> dict[str, float]:
 
 
 scorer = Scorer(
-    by_date, totals, {"net": "max", "traded": "max"}, ("day", "net", "traded")
+    by_date,
+    totals,
+    {"net": "max", "traded": "max"},
+    ("day", "net", "traded"),
+    unit="day",
 )
 evaluation = Evaluation(
     "factored", factored.evaluation.split, scorer, Rules(), name="ruled"

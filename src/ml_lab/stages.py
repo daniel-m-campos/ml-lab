@@ -37,6 +37,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
+import polars as pl
 
 from ml_lab import analytics, identity, reads
 from ml_lab.dataset import lineage, load, resolve
@@ -1684,6 +1685,110 @@ def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
     ]
 
 
+def absolute(registered: Mapping[str, Any]) -> list[dict[str, float | str]]:
+    """Per treatment of a registration, each factor's level in absolute units: a
+    number when every level of the factor moves one field to a number, the
+    level's name otherwise.
+    """
+    numbers = {held["name"]: _numbers(held) for held in registered["factors"]}
+
+    def level(name: str, index: int, said: str) -> float | str:
+        held = numbers[name]
+        return said if held is None else held[index]
+
+    return [
+        {
+            name: level(name, int(index), treatment["said"][name])
+            for name, index in treatment["levels"].items()
+        }
+        for treatment in registered["treatments"]
+    ]
+
+
+def series(
+    ledger: Ledger, stage: Stage, columns: Sequence[str] | None = None
+) -> pl.DataFrame:
+    """A read stage's stored series: one row per treatment, seed, window and
+    scoring unit.
+
+    Every figure beside the deciding response is a function of the units: the
+    worst one, the largest fall of a running sum, a ratio of two sums. This
+    reads the series blobs the scores already hold and writes nothing, so a
+    figure added after the run needs no new score.
+
+    Parameters
+    ----------
+    ledger : Ledger
+        The study's ledger.
+    stage : Stage
+        A stage that was read.
+    columns : Sequence[str], optional
+        The series columns to return; every column the scorer stored when not
+        given.
+
+    Returns
+    -------
+    pl.DataFrame
+        The columns ``treatment`` (the design's row), ``treatment_name``,
+        ``seed``, ``window`` and ``unit``: the unit's key when the scorer names
+        one (``Scorer.unit``), else its position in its window. Then per factor
+        ``<factor>``, the level index, and ``<factor> value``, the level in
+        absolute units; then the series columns. A treatment or seed without a
+        score has no rows.
+
+    Raises
+    ------
+    Refused
+        When the stage is not registered or not read (its series are described
+        after the read, as its scores are), or a column is not one the scorer
+        stored.
+    """
+    scores = run_scores(ledger, stage)
+    registered = _registered(ledger, stage)["payload"]
+    levels = absolute(registered)
+    frames = []
+    for treatment, values, seeds in zip(
+        registered["treatments"], levels, scores, strict=True
+    ):
+        for seed, score in seeds.items():
+            arrays, fold_rows = analytics._stored(ledger, score["id"])
+            key = score["payload"]["series"].get("unit")
+            wanted = [c for c in (columns or arrays) if c != key]
+            unknown = [c for c in wanted if c not in arrays]
+            if unknown:
+                raise Refused(
+                    f"stage {stage.name}: {unknown} are not among the series' "
+                    f"columns {list(arrays)}"
+                )
+            labels = [fold["label"] for fold in score["payload"]["folds"]]
+            place = np.concatenate([np.arange(n) for n in fold_rows])
+            frames.append(
+                pl.DataFrame(
+                    {
+                        "window": np.repeat(labels, fold_rows),
+                        "unit": arrays[key] if key else place,
+                        **{c: arrays[c] for c in wanted},
+                    }
+                ).select(
+                    pl.lit(treatment["row"]).alias("treatment"),
+                    pl.lit(treatment["name"]).alias("treatment_name"),
+                    pl.lit(seed).alias("seed"),
+                    "window",
+                    "unit",
+                    *(
+                        column
+                        for name, level in treatment["levels"].items()
+                        for column in (
+                            pl.lit(int(level)).alias(name),
+                            pl.lit(values[name]).alias(f"{name} value"),
+                        )
+                    ),
+                    *wanted,
+                )
+            )
+    return pl.concat(frames) if frames else pl.DataFrame()
+
+
 def settle(
     ledger: Ledger, evaluation: Evaluation, factor: str, status: str, text: str
 ) -> str:
@@ -2441,6 +2546,24 @@ def _shared_levels(
             said = json.dumps(level, sort_keys=True, default=str)
             out.append((said, "the option", (1.0, 1.0), (int(same[0]), int(code))))
     return out
+
+
+def _numbers(factor: Mapping[str, Any]) -> dict[int, float] | None:
+    """A registered factor's levels as numbers, by level index with the reference
+    at 0, when every level moves one field to a number; None otherwise.
+    """
+    fields = factor["fields"]
+    if len(fields) != 1:
+        return None
+    held = {0: factor["reference"].get(fields[0])}
+    held |= {
+        int(code): level.get(fields[0]) for code, level in factor["levels"].items()
+    }
+    if not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in held.values()
+    ):
+        return None
+    return {code: float(value) for code, value in held.items()}
 
 
 def _step(factor: dict[str, Any]) -> float | None:

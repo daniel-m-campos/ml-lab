@@ -59,12 +59,17 @@ class Scorer:
     columns : tuple[str, ...], optional
         Names for the series' columns, stored with the blob so it reads without the
         scorer's code; ``"0"``, ``"1"``, ... when absent. A count mismatch is refused.
+    unit : str, optional
+        The column of ``columns`` that is a scoring unit's key, as a number: a
+        date as days, a row index. ``ml_lab.stages.series`` returns it as each
+        row's ``unit``; without it a unit is known by its position in its fold.
     """
 
     series: Callable
     metrics: Callable = dataclasses.field(metadata={"label": True})
     directions: dict[str, str] = dataclasses.field(metadata={"label": True})
     columns: tuple[str, ...] = dataclasses.field(default=(), metadata={"label": True})
+    unit: str = dataclasses.field(default="", metadata={"label": True})
 
 
 @dataclasses.dataclass(frozen=True)

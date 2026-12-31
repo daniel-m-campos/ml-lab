@@ -5,12 +5,14 @@ from __future__ import annotations
 import dataclasses
 import pathlib
 
+import numpy as np
+import polars as pl
 import pytest
 
 from ml_lab import cli, mixed, reports, runs, stages
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.stages import Factor
-from tests import clockless, factored, ruled
+from tests import clockless, drifting, factored, ruled
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
@@ -82,6 +84,7 @@ def test_a_scorer_setting_is_the_evaluation_declared_by_hand(crossed):
         stage.evaluation,
         dataset_id=dataset["dataset"],
         scorer_params=ruled.Rules(threshold=0.15, limit=15),
+        name=stage.scoring(row).name,
     )
     rows = ledger.sql(
         "SELECT COUNT(*) AS n, COUNT(DISTINCT evaluation) AS evaluations, "
@@ -106,6 +109,55 @@ def test_the_report_and_the_mixed_table_name_the_scorers_levels(crossed):
     assert "share a fit" in text
     assert frame["threshold value"].unique().sort().to_list() == [0.05, 0.1, 0.15]
     assert frame["plot"].n_unique() == 6 and frame["treatment"].n_unique() == 9
+
+
+def test_the_series_reads_by_unit_and_gives_back_each_windows_metric(crossed):
+    ledger, stage, _, _ = crossed
+
+    frame = stages.series(ledger, stage, columns=["net"])
+    again = (
+        frame.group_by(["treatment", "seed", "window"])
+        .agg(pl.col("net").mean())
+        .sort(["treatment", "seed", "window"])
+    )
+    held = ledger.sql(
+        "SELECT treatment, seed, window, value FROM response_table "
+        "WHERE metric = 'net' ORDER BY treatment, CAST(seed AS INTEGER), window"
+    )
+    first = np.datetime64(drifting.day(300)).astype("datetime64[D]").astype(float)
+
+    assert frame.columns == [
+        "treatment",
+        "treatment_name",
+        "seed",
+        "window",
+        "unit",
+        "jitter",
+        "jitter value",
+        "threshold",
+        "threshold value",
+        "limit",
+        "limit value",
+        "net",
+    ]
+    assert len(frame) == 9 * 2 * 600 and frame["unit"].min() == first
+    assert again["net"].to_list() == pytest.approx([row["value"] for row in held])
+    assert frame.filter(pl.col("treatment") == 0)[
+        "threshold value"
+    ].unique().to_list() == [0.1]
+    with pytest.raises(Refused, match="not among the series' columns"):
+        stages.series(ledger, stage, columns=["earned"])
+
+
+def test_a_stages_series_are_read_after_its_read_as_its_scores_are(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+    stage = ruled.stage(factors=(ruled.threshold,))
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+
+    with pytest.raises(Refused, match="was not read"):
+        stages.series(ledger, stage)
 
 
 def test_a_stage_of_the_scorer_alone_fits_nothing_and_needs_no_anchor(crossed):
