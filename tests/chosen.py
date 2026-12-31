@@ -62,9 +62,30 @@ def fit_seen(dataset: FitView, train: Segments, params: factored.Params) -> Fitt
     return Fitted(fit(dataset, train, params), {"saw_target": saw})
 
 
-def chosen(rows: object = "train", **fields) -> Prepared:
+def counted(dataset: FitView, rows: Segments, _) -> dict[str, np.ndarray]:
+    """How many inputs the preparation declared before this one chose."""
+    return {"n": np.array([len(dataset.given["inputs"])])}
+
+
+def matrix(dataset: FitView, train: Segments) -> dict[str, np.ndarray]:
+    """A ``prepare``: the train matrix of the inputs the fit was given."""
+    return {"x": dataset.matrix(dataset.given["inputs"], train)}
+
+
+def fit_matrix(dataset: FitView, train: Segments, params: factored.Params) -> Fitted:
+    """``fit``, recording the width of what ``prepare`` built and what the
+    preparation after ``inputs`` counted.
+    """
+    facts = {
+        "prepared": int(dataset.prepared["x"].shape[1]),
+        "counted": int(dataset.given["counted"]["n"][0]),
+    }
+    return Fitted(fit(dataset, train, params), facts)
+
+
+def chosen(rows: object = "train", count: int = 2, **fields) -> Prepared:
     return Prepared(
-        select_inputs, "inputs", rows, Chosen(), reads_target=True, **fields
+        select_inputs, "inputs", rows, Chosen(count), reads_target=True, **fields
     )
 
 

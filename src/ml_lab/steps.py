@@ -189,7 +189,11 @@ class Steps:
             if self.pipeline.learns_from_members
             else []
         )
-        given = [self._given(step, fold) for step in self.pipeline.prepared]
+        steps = self.pipeline.preparations
+        given: list[dict[str, Any]] = []
+        for step in steps:
+            given.append(self._given(step, fold, [held["id"] for held in given]))
+        declared = [held["id"] for held in given if held["name"]]
         fit_id = identity.content_hash(
             {
                 "dataset": home,
@@ -201,7 +205,7 @@ class Steps:
                 **({"member_predictions": train_preds} if train_preds else {}),
                 **({"features": columns_id} if columns_id else {}),
                 **({"retracted": retracted} if retracted else {}),
-                **({"prepared": [held["id"] for held in given]} if given else {}),
+                **({"prepared": declared} if declared else {}),
             }
         )
         if fit_id in self.run.planned:
@@ -222,15 +226,14 @@ class Steps:
             ),
             fold,
         )
-        if given:
-            built = {
-                step.name: self._build(step, held, fold)
-                for step, held in zip(self.pipeline.prepared, given, strict=True)
-            }
-            visible = dataclasses.replace(visible, given=built)
-        if self.pipeline.prepare is not None:
-            prepared = self._prepare(self.pipeline.prepare, visible, fold, columns_id)
-            visible = dataclasses.replace(visible, prepared=prepared)
+        for step, held in zip(steps, given, strict=True):
+            built = self._build(step, held, visible, fold)
+            if step.name:
+                visible = dataclasses.replace(
+                    visible, given={**visible.given, step.name: built}
+                )
+            else:
+                visible = dataclasses.replace(visible, prepared=built)
         inputs = (
             [
                 [
@@ -442,13 +445,14 @@ class Steps:
             self.run.log(f"postprocess {self.name} rows {rows[0]}:{rows[1]}")
         return pred_id
 
-    def _given(self, step: Prepared, fold: Fold) -> dict[str, Any]:
-        """A declared preparation as a fit records it: its id, the rows it reads,
-        and how many of them lie outside the fit's train rows.
+    def _given(self, step: Prepared, fold: Fold, earlier: list[str]) -> dict[str, Any]:
+        """A preparation as a fit records it: its id, the rows it reads, and how
+        many of them lie outside the fit's train rows.
 
-        The id covers the declaration, the dataset that holds the rows, the rows
-        and the feature columns the function can read. The function's code is
-        under the fit's own memo.
+        The id covers the declaration, the dataset that holds the rows, the rows,
+        the feature columns the function can read and the preparations declared
+        before it, which it is given. The function's code is under the fit's own
+        memo.
         """
         train = [list(seg) for seg in fold.train]
         rows = train if step.rows == TRAIN else [list(step.rows)]
@@ -467,6 +471,7 @@ class Steps:
                     "dataset": home,
                     "rows": rows,
                     **({"features": columns_id} if columns_id else {}),
+                    **({"given": earlier} if earlier else {}),
                 }
             ),
             "name": step.name,
@@ -477,9 +482,13 @@ class Steps:
             "reads_target": step.reads_target,
         }
 
-    def _build(self, step: Prepared, held: dict[str, Any], fold: Fold) -> Any:
-        """What a declared preparation builds: once per run for each id, so every
-        fold shares a fixed range's object and every pipeline that declares it.
+    def _build(
+        self, step: Prepared, held: dict[str, Any], visible: FitView, fold: Fold
+    ) -> Any:
+        """What a preparation builds: once per run for each id, so every fold
+        shares a fixed range's object, and so does every pipeline that declares
+        it. Its view carries what the preparations before it built. The
+        pipeline's ``prepare``, the one without a name, takes no params.
         """
         if held["id"] not in self.run.prepared:
             rows: Segments = tuple((lo, hi) for lo, hi in held["rows"])
@@ -487,56 +496,19 @@ class Steps:
             if not step.reads_target:
                 data = data.masked(data.reveal, 0)
             view = dataclasses.replace(
-                self._fit_view(data.train_view(rows), fold), train=rows
+                self._fit_view(data.train_view(rows), fold),
+                train=rows,
+                given=visible.given,
             )
+            what = f"preparation {step.name}" if step.name else "prepare"
+            args = (view, rows, step.params) if step.name else (view, rows)
             started = time.perf_counter()
             self.run.prepared[held["id"]] = frozen(
-                noted(
-                    f"preparation {step.name} on rows {held['rows']}",
-                    step.function,
-                    view,
-                    rows,
-                    step.params,
-                )
+                noted(f"{what} on rows {held['rows']}", step.function, *args)
             )
             duration = time.perf_counter() - started
-            self.run.log(f"prepared {step.name} for {self.name} {duration:.1f}s")
+            self.run.log(f"{what} for {self.name} {fold.label} {duration:.1f}s")
         return self.run.prepared[held["id"]]
-
-    def _prepare(
-        self, prepare: Callable, visible: FitView, fold: Fold, columns_id: str | None
-    ) -> Any:
-        """What ``prepare`` builds for the fold's train range.
-
-        Built once per run across every pipeline declaring the same function, code,
-        environment, dataset, feature columns and train segments.
-        """
-        if not hasattr(self, "prepare_key"):
-            self.prepare_key = {
-                "prepare": prepare,
-                "code_keys": identity.code_keys((prepare,), self.run.root),
-                "env_lock": identity.bytes_hash(
-                    lock_text(
-                        identity.imported_dists((prepare,), self.run.root)
-                    ).encode()
-                ),
-            }
-        key = identity.content_hash(
-            {
-                **self.prepare_key,
-                "dataset": self.run.evaluation.dataset_id,
-                "train": [list(seg) for seg in fold.train],
-                **({"features": columns_id} if columns_id else {}),
-            }
-        )
-        if key not in self.run.prepared:
-            started = time.perf_counter()
-            self.run.prepared[key] = frozen(
-                noted(f"prepare on fold {fold.label}", prepare, visible, fold.train)
-            )
-            duration = time.perf_counter() - started
-            self.run.log(f"prepare {self.name} {fold.label} {duration:.1f}s")
-        return self.run.prepared[key]
 
     def _record_fit(
         self, fit_id: str, fold: Fold, loaded: np.ndarray, predict: Callable

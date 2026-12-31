@@ -112,6 +112,38 @@ def test_a_preparation_sees_no_target_it_did_not_declare(tmp_path):
     ]
 
 
+def test_prepare_is_a_preparation_given_the_ones_declared_before_it(tmp_path):
+    ledger = _ledger(tmp_path)
+
+    def given(count: int):
+        return dataclasses.replace(
+            chosen.reference,
+            prepared=(chosen.chosen(count=count), Prepared(chosen.counted, "counted")),
+            prepare=chosen.matrix,
+            fit=chosen.fit_matrix,
+        ).named(f"inputs {count}")
+
+    _run(ledger, given(2), given(3))
+    facts = ledger.sql(
+        "SELECT DISTINCT p.name, f.facts FROM event_fit f "
+        "JOIN event_pipeline p ON p.id = f.pipeline ORDER BY p.name"
+    )
+    held = ledger.sql(
+        "SELECT name, scope, COUNT(*) AS fits, MAX(outside) AS outside "
+        "FROM fit_prepared GROUP BY name, scope ORDER BY name"
+    )
+
+    assert [(row["name"], row["facts"]) for row in facts] == [
+        ("inputs 2", '{"prepared":2,"counted":2}'),
+        ("inputs 3", '{"prepared":3,"counted":3}'),
+    ]
+    assert [tuple(row.values()) for row in held] == [
+        ("", "train", 20, 0),
+        ("counted", "train", 20, 0),
+        ("inputs", "train", 20, 0),
+    ]
+
+
 @pytest.mark.parametrize(
     ("steps", "message"),
     [

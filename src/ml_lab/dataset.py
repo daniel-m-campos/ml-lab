@@ -290,8 +290,8 @@ class FitView:
     prepared : Any
         What the pipeline's ``prepare`` built for this train range; None without one.
     given : Mapping[str, Any]
-        What the pipeline's declared preparations built, by name: each a
-        ``Prepared`` of ``Pipeline.prepared``, computed over the rows it declared.
+        What the preparations of ``Pipeline.prepared`` built so far, by name, each
+        computed over the rows it declared.
     """
 
     data: Dataset
