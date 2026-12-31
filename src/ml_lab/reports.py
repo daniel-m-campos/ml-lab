@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from ml_lab import analytics, mixed, stages
+from ml_lab.designs import RESOLUTION
 from ml_lab.ledger import Ledger, Refused
 from ml_lab.mixed import Mixed
 from ml_lab.reads import Effect
@@ -367,7 +368,6 @@ def _outcome(report: Report) -> _Section:
         part = {
             "reference": "this stage's reference",
             "treatment": "a treatment of this stage",
-            "factor": "a factor of this stage",
         }[found["as"]]
         text.append(
             f"The exploratory stage {found['stage']} read these same windows "
@@ -480,7 +480,7 @@ def _effects(report: Report) -> _Section:
     for effect in held.read.effects:
         chosen = held.read.chosen[effect.factor]
         moved = chosen == effect.level or (chosen == -1 and effect.level == 1)
-        far = bool(factors[effect.factor].get("grid")) and chosen not in (0, 1)
+        far = factors[effect.factor]["grid"] and chosen not in (0, 1)
         rows.append(
             [
                 effect.factor,
@@ -684,7 +684,7 @@ def _noise(report: Report) -> _Section:
             "seeds, so the figure is rough; one far above the expected share says "
             "the windows are not as independent as the null takes them to be."
         )
-    kinds = {bool(f.get("scorer")) for f in report.registered["factors"]}
+    kinds = {f["scorer"] for f in report.registered["factors"]}
     if True in kinds:
         text.append(
             "Treatments that differ in the scorer's levels alone share a fit, so "
@@ -761,13 +761,7 @@ def _sd(variance: float | None) -> str:
 def _design(report: Report) -> _Section:
     held = report.registered
     design, power = held["design"], held["power"]
-    said = {
-        0: "given as a list and fitted by least squares",
-        2: "resolution II",
-        3: "resolution III",
-        4: "resolution IV",
-        5: "resolution V or higher",
-    }[design["resolution"]]
+    said = RESOLUTION[design["resolution"]]
     text = [
         f"{len(held['treatments'])} treatments over {len(held['factors'])} factors, "
         f"{said}, read by this rule: {_rule(held['rule'])}."
@@ -947,12 +941,7 @@ def _spaced(text: Sequence[str]) -> list[str]:
 
 def _level(factor: dict[str, Any], code: int) -> str:
     """A factor's level in a few characters: its value when it moves one field."""
-    held = factor["reference"] if code == 0 else factor["levels"].get(str(code))
-    if held is None:
-        steps = factor["steps"]
-        if steps["scale"] == "log":
-            return f"{steps['centre'] * steps['step'] ** code:g}"
-        return f"{steps['centre'] + code * steps['step']:g}"
+    held = factor["reference"] if code == 0 else factor["levels"][str(code)]
     if len(held) == 1:
         (value,) = held.values()
         return str(value)

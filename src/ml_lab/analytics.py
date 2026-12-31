@@ -866,7 +866,7 @@ def _t_quantile(p: float, df: int) -> float:
 
 
 def _series(ledger: Ledger, score: str, column: str) -> tuple[np.ndarray, list[int]]:
-    arrays, fold_rows = _stored(ledger, score)
+    arrays, fold_rows = stored(ledger, score)
     if column not in arrays:
         raise Refused(f"score {score} stores series {list(arrays)}, not {column}")
     return arrays[column], fold_rows
@@ -876,18 +876,18 @@ def _table(ledger: Ledger, score: str) -> tuple[np.ndarray, list[int]]:
     """A score's whole series as its scorer returned it: ``(rows,)`` when it has one
     column, else ``(rows, c)`` in the stored column order.
     """
-    arrays, fold_rows = _stored(ledger, score)
+    arrays, fold_rows = stored(ledger, score)
     columns = list(arrays.values())
     table = columns[0] if len(columns) == 1 else np.column_stack(columns)
     return table, fold_rows
 
 
-def _stored(ledger: Ledger, score: str) -> tuple[dict[str, np.ndarray], list[int]]:
+def stored(ledger: Ledger, score: str) -> tuple[dict[str, np.ndarray], list[int]]:
     event = ledger.latest(Event.SCORE, score)
     if event is None:
         raise Refused(f"score {score} is not in {ledger.root}; pass a score id")
-    stored = event["payload"]["series"]
-    return formats.arrays_load(ledger.get_blob(stored["sha"])), stored["fold_rows"]
+    held = event["payload"]["series"]
+    return formats.arrays_load(ledger.get_blob(held["sha"])), held["fold_rows"]
 
 
 def _refuse_unpaired(ledger: Ledger, score_a: str, score_b: str, n_a: int, n_b: int):

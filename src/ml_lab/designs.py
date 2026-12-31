@@ -39,6 +39,16 @@ time."""
 MAX_OPTIONS = 3
 
 
+RESOLUTION = {
+    0: "given as a list and fitted by least squares",
+    2: "resolution II",
+    3: "resolution III",
+    4: "resolution IV",
+    5: "resolution V or higher",
+}
+"""A design's resolution in words; 0 is a design given as a list."""
+
+
 @dataclasses.dataclass(frozen=True)
 class Column:
     """One factor of a design.
@@ -240,15 +250,9 @@ class Design:
     def markdown(self) -> str:
         """The treatments and the alias report as a markdown section."""
         aliases = self.aliases()
-        said = {
-            0: "as listed",
-            2: "resolution II",
-            3: "resolution III",
-            4: "resolution IV",
-            5: "resolution V or higher",
-        }[aliases.resolution]
         lines = [
-            f"{len(self.levels)} treatments over {len(self.columns)} factors, {said}."
+            f"{len(self.levels)} treatments over {len(self.columns)} factors, "
+            f"{RESOLUTION[aliases.resolution]}."
         ]
         if self.generators:
             lines.append("Generators: " + ", ".join(self.generators) + ".")

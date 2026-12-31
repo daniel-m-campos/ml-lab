@@ -56,7 +56,7 @@ def test_treatments_that_differ_in_the_scorer_alone_share_their_fits(crossed):
 
 
 def test_a_crossed_stage_is_read_with_its_interaction(crossed):
-    ledger, _, _, result = crossed
+    ledger, stage, _, result = crossed
     effects = {e.factor: e for e in result.read.effects}
     apart = {e.factor: e for e in result.read.interactions}
 
@@ -65,7 +65,8 @@ def test_a_crossed_stage_is_read_with_its_interaction(crossed):
     assert result.levels == {"jitter": "0.2", "threshold": "0.15", "limit": "15"}
     assert effects["threshold"].t > 5 and effects["limit"].t < -5
     assert apart["threshold:limit"].t > 5
-    assert result.scoring != result.evaluation and result.components is None
+    assert result.suggested != stages.scoring_id(stage.evaluation)
+    assert result.components is None
     factors = ledger.sql("SELECT name, scorer, fields FROM factor_current")
     assert {row["name"]: row["scorer"] for row in factors} == {
         "jitter": 0,

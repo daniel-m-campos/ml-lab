@@ -175,7 +175,10 @@ def test_a_grid_holds_every_combination_with_the_reference_first():
     assert design.reference == 0 and not design.levels[0].any()
     assert sorted(set(design.levels[:, 0].tolist())) == [-3, -2, -1, 0, 1, 2, 3]
     assert design.aliases().resolution == 0 and design.generators == ()
-    assert "70 treatments over 3 factors, as listed." in design.markdown()
+    assert (
+        "70 treatments over 3 factors, given as a list and fitted by least squares."
+        in design.markdown()
+    )
     assert "| +3 | -2 | option 1 |" in design.markdown()
 
 

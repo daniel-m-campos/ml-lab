@@ -389,8 +389,7 @@ CREATE VIEW event_stage AS SELECT seq, id, at, actor, stream AS backbone,
 FROM event WHERE type='stage_registered';
 
 CREATE VIEW stage_treatment AS SELECT b.id AS stage, b.key AS stage_name,
-  b.stream AS backbone, COALESCE(json_extract(r.value,'$.evaluation'),
-    json_extract(b.payload,'$.evaluation')) AS evaluation,
+  b.stream AS backbone, json_extract(r.value,'$.evaluation') AS evaluation,
   json_extract(r.value,'$.row') AS treatment,
   json_extract(r.value,'$.name') AS treatment_name, s.key AS seed, s.value AS pipeline,
   json_extract(r.value,'$.carried') AS carried,

@@ -740,9 +740,6 @@ class StageRead:
     missing : tuple[str, ...]
         The fits that had no score when the stage was read uneven, as treatment and
         seed; empty for a stage read whole.
-    scoring : str
-        The evaluation id the nominated treatment is scored under: the stage's
-        own unless a scorer's factor moved.
     means : tuple[Effect, ...]
         For each factor with more than three levels, each level's response less
         the reference level's, averaged over the treatments run at each: what
@@ -784,7 +781,6 @@ class StageRead:
     at: float | None = None
     components: Components | None = None
     missing: tuple[str, ...] = ()
-    scoring: str = ""
     scorer_code: str | None = None
     means: tuple[Effect, ...] = ()
     exploratory: bool = False
@@ -920,7 +916,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
         dataclasses.replace(e, dataset_id=evaluation.dataset_id) for e in stage.scorings
     ]
     known = {
-        (treatment.get("scoring", event["payload"].get("scoring")), pipeline)
+        (treatment["scoring"], pipeline)
         for event in earlier
         for treatment in event["payload"]["treatments"]
         for pipeline in treatment["seeds"].values()
@@ -1267,9 +1263,6 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             else _components(layout, tables[stage.deciding], stage.terms)
         ),
         missing=missing,
-        scoring=dataclasses.replace(
-            stage.nominated_under(result.chosen), dataset_id=_on(ledger, evaluation)
-        ).id,
         scorer_code=next(
             (s["payload"].get("scorer_code") for s in scored.values()), None
         ),
@@ -1840,7 +1833,7 @@ def series(
         registered["treatments"], levels, scores, strict=True
     ):
         for seed, score in seeds.items():
-            arrays, fold_rows = analytics._stored(ledger, score["id"])
+            arrays, fold_rows = analytics.stored(ledger, score["id"])
             key = score["payload"]["series"].get("unit")
             wanted = [c for c in (columns or arrays) if c != key]
             unknown = [c for c in wanted if c not in arrays]
@@ -2468,15 +2461,14 @@ def _grown(payload: dict[str, Any], stage: Stage) -> bool:
     Refused
         When a treatment the stage registered is gone.
     """
-    if not (stage.exploratory and payload.get("exploratory")):
+    if not (stage.exploratory and payload["exploratory"]):
         return False
     was, now = _committed(payload), _declared(stage)
     grows = ("factors", "design", "treatments")
     if any(was[part] != now[part] for part in now if part not in grows):
         return False
     before = {
-        (t.get("scoring"), tuple(sorted(t["seeds"].items())))
-        for t in payload["treatments"]
+        (t["scoring"], tuple(sorted(t["seeds"].items()))) for t in payload["treatments"]
     }
     after = set(_identities(stage))
     if before == after:
@@ -2499,14 +2491,13 @@ def _explored(ledger: Ledger, backbone: str, stage: Stage) -> list[dict[str, str
         return []
     last: dict[str, dict[str, Any]] = {}
     for event in _reads(ledger, backbone):
-        if event["payload"].get("exploratory"):
+        if event["payload"]["exploratory"]:
             last[event["payload"]["name"]] = event["payload"]
     reference = (scoring_id(stage.evaluation), stage.reference.id)
     held = {
         (scoring_id(scoring), pipeline.id)
         for scoring, pipeline in zip(stage.scorings, stage.treatments, strict=True)
     }
-    named = {name for factor in stage.factors for name in factor.because}
     out = []
     for name, read in last.items():
         key = (read["suggested"], read["treatment"])
@@ -2515,8 +2506,6 @@ def _explored(ledger: Ledger, backbone: str, stage: Stage) -> list[dict[str, str
             out.append({"stage": name, "as": "reference"})
         elif moved and key in held:
             out.append({"stage": name, "as": "treatment"})
-        elif name in named:
-            out.append({"stage": name, "as": "factor"})
     return out
 
 
@@ -2526,7 +2515,7 @@ def _keys(payload: dict[str, Any]) -> list[list[tuple[str, str]]]:
     """
     return [
         [
-            (treatment.get("evaluation", payload["evaluation"]), pipeline)
+            (treatment["evaluation"], pipeline)
             for pipeline in treatment["seeds"].values()
         ]
         for treatment in payload["treatments"]
@@ -2935,7 +2924,6 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "seed_sd": result.seed_sd,
         "levels": result.levels,
         "treatment": result.treatment,
-        "scoring": result.scoring,
         "scorer_code": result.scorer_code,
         "means": [_effect_out(e) for e in result.means],
         "ahead": list(result.ahead),
@@ -2999,13 +2987,12 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         seed_sd=body["seed_sd"],
         levels=body["levels"],
         treatment=body["treatment"],
-        scoring=body.get("scoring") or body["evaluation"],
-        scorer_code=body.get("scorer_code"),
-        means=tuple(_effect_in(e) for e in body.get("means", [])),
-        ahead=tuple(body.get("ahead", ())),
-        exploratory=body.get("exploratory", False),
-        reads=body.get("reads", 1),
-        suggested=body.get("suggested", ""),
+        scorer_code=body["scorer_code"],
+        means=tuple(_effect_in(e) for e in body["means"]),
+        ahead=tuple(body["ahead"]),
+        exploratory=body["exploratory"],
+        reads=body["reads"],
+        suggested=body["suggested"],
         at=event["at"],
         components=(
             Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))
