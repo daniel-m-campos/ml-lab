@@ -207,11 +207,10 @@ class Factor:
         return round(value)
 
     def variant(self, level: int, reference: Pipeline | None = None) -> Pipeline | None:
-        """The variant at a level index; None at the reference and at every level
-        of a scorer's factor, which leaves the pipeline. A stepped factor builds
-        it from ``reference``.
+        """A pipeline factor's variant at a level index; None at the reference. A
+        stepped factor builds it from ``reference``.
         """
-        if level == 0 or self.scorer:
+        if level == 0:
             return None
         if self.stepped:
             value = self.value(level)
@@ -237,14 +236,15 @@ class Factor:
         return self.options[level - 1]
 
     def evaluated(self, level: int, evaluation: Evaluation) -> Evaluation:
-        """The evaluation at a level index: its scorer params with the factor's
-        field at the level's value. The evaluation itself at the reference and for
-        a factor of the pipeline.
+        """A scorer factor's evaluation at a level index: the scorer's params with
+        the factor's field at the level's value.
         """
-        if level == 0 or self.scorer_field is None:
-            return evaluation
         params = evaluation.scorer_params
-        if not dataclasses.is_dataclass(params) or isinstance(params, type):
+        if (
+            self.scorer_field is None
+            or not dataclasses.is_dataclass(params)
+            or isinstance(params, type)
+        ):
             raise Refused(
                 f"factor {self.name}: the evaluation's scorer_params are "
                 f"{type(params).__name__}, and a scorer's factor moves a field of a "
@@ -252,6 +252,29 @@ class Factor:
             )
         moved = dataclasses.replace(params, **{self.scorer_field: self.value(level)})
         return dataclasses.replace(evaluation, scorer_params=moved)
+
+
+@dataclasses.dataclass(frozen=True)
+class Treatment:
+    """A row of a design as it is run.
+
+    Attributes
+    ----------
+    pipeline : Pipeline
+        The reference moved to the row's level of each factor of the pipeline.
+    evaluation : Evaluation
+        The stage's evaluation, with the scorer's params at the row's level of
+        each factor of the scorer: what the pipeline is scored under.
+    said : dict[str, str]
+        Each factor's level in a few characters, as the record names it.
+    name : str
+        The pipeline's name, and after ``@`` the scorer's levels that moved.
+    """
+
+    pipeline: Pipeline
+    evaluation: Evaluation
+    said: dict[str, str]
+    name: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -376,8 +399,8 @@ class Stage:
         return fraction([f.column for f in self.factors], self.size)
 
     @property
-    def treatments(self) -> list[Pipeline]:
-        """One pipeline per row of the design's levels, before seeding."""
+    def treatments(self) -> list[Treatment]:
+        """One treatment per row of the design's levels, before seeding."""
         return [self.treatment(row) for row in self.layout.levels.tolist()]
 
     @property
@@ -387,11 +410,11 @@ class Stage:
         """
         layout = self.layout
         out = []
-        for i, pipeline in enumerate(self.treatments):
+        for i, treatment in enumerate(self.treatments):
             seeds = self.seeds
             if i == layout.reference and self.reference_seeds:
                 seeds = self.reference_seeds
-            out.append(self._seeded(pipeline, seeds))
+            out.append(self._seeded(treatment.pipeline, seeds))
         return out
 
     @property
@@ -403,56 +426,39 @@ class Stage:
         listed += list(self.anchors)
         return list({p.id: p for p in listed}.values())
 
-    def treatment(self, levels: Sequence[int]) -> Pipeline:
-        """The reference moved to the given level index of each factor."""
-        moved = [
-            (factor, int(level))
-            for factor, level in zip(self.factors, levels, strict=True)
-            if level and not factor.scorer
-        ]
-        if not moved:
-            return self.reference
-        variants = [
-            v
-            for f, level in moved
-            if (v := f.variant(level, self.reference)) is not None
-        ]
-        label = ",".join(f"{f.name}={self.said(f, level)}" for f, level in moved)
-        base = self.reference.name or "reference"
-        return merge(self.reference, *variants, name=f"{base}[{label}]")
-
-    def scoring(self, levels: Sequence[int]) -> Evaluation:
-        """The evaluation a treatment is scored under: the stage's, with the
-        scorer's params moved to the given level index of each scorer's factor.
+    def treatment(self, levels: Sequence[int] | Mapping[str, int]) -> Treatment:
+        """The reference and the stage's evaluation moved to a level index of each
+        factor, given in the factors' order or by factor name. A factor of the
+        pipeline moves the pipeline, one of the scorer the evaluation.
         """
-        out = self.evaluation
-        moved = []
-        for factor, level in zip(self.factors, levels, strict=True):
+        if isinstance(levels, Mapping):
+            levels = [levels[f.name] for f in self.factors]
+        evaluation, variants = self.evaluation, []
+        said: dict[str, str] = {}
+        fitted, scored = [], []
+        for factor, level in zip(self.factors, map(int, levels), strict=True):
             if factor.scorer and level:
-                out = factor.evaluated(int(level), out)
-                moved.append(f"{factor.name}={self.said(factor, int(level))}")
-        if not moved:
-            return self.evaluation
+                evaluation = factor.evaluated(level, evaluation)
+                said[factor.name] = f"{factor.value(level):g}"
+                scored.append(f"{factor.name}={said[factor.name]}")
+                continue
+            variant = None if factor.scorer else factor.variant(level, self.reference)
+            said[factor.name] = _said(self.reference, factor, variant)
+            if variant is not None:
+                variants.append(variant)
+                fitted.append(f"{factor.name}={said[factor.name]}")
+        pipeline = self.reference
+        if variants:
+            base = self.reference.name or "reference"
+            pipeline = merge(
+                self.reference, *variants, name=f"{base}[{','.join(fitted)}]"
+            )
+        if not scored:
+            return Treatment(pipeline, self.evaluation, said, pipeline.name)
+        moved = ",".join(scored)
         base = self.evaluation.name or "evaluation"
-        return dataclasses.replace(out, name=f"{base}[{','.join(moved)}]")
-
-    def said(self, factor: Factor, level: int) -> str:
-        """A factor's level in a few characters, as the record names it."""
-        if factor.scorer:
-            return f"{factor.value(level):g}" if level else "reference"
-        return _said(self.reference, factor, factor.variant(level, self.reference))
-
-    def label(self, levels: Sequence[int]) -> str:
-        """A treatment's name: its pipeline's, and after ``@`` the scorer's levels
-        that differ from the stage's evaluation.
-        """
-        name = self.treatment(levels).name
-        moved = ",".join(
-            f"{f.name}={self.said(f, int(level))}"
-            for f, level in zip(self.factors, levels, strict=True)
-            if f.scorer and level
-        )
-        return f"{name}@{moved}" if moved else name
+        evaluation = dataclasses.replace(evaluation, name=f"{base}[{moved}]")
+        return Treatment(pipeline, evaluation, said, f"{pipeline.name}@{moved}")
 
     @property
     def scored(self) -> bool:
@@ -465,16 +471,11 @@ class Stage:
         return self.scored and any(not f.scorer for f in self.factors)
 
     @property
-    def scorings(self) -> list[Evaluation]:
-        """The evaluation of each row of the design's levels."""
-        return [self.scoring(row) for row in self.layout.levels.tolist()]
-
-    @property
     def evaluations(self) -> list[Evaluation]:
         """Every evaluation of the stage, each once, the stage's own first. A study
         module hands this to ``lab run`` as its ``evaluations``.
         """
-        listed = [self.evaluation, *self.scorings]
+        listed = [self.evaluation, *(t.evaluation for t in self.treatments)]
         return list({scoring_id(e): e for e in listed}.values())
 
     def under(self, evaluation: Evaluation) -> list[Pipeline]:
@@ -485,24 +486,19 @@ class Stage:
         wanted = scoring_id(evaluation)
         listed = [
             p
-            for row, scoring in zip(self.replicates, self.scorings, strict=True)
-            if scoring_id(scoring) == wanted
+            for row, treatment in zip(self.replicates, self.treatments, strict=True)
+            if scoring_id(treatment.evaluation) == wanted
             for p in row.values()
         ]
         if wanted == scoring_id(self.evaluation):
             listed += list(self.anchors)
         return list({p.id: p for p in listed}.values())
 
-    def nominated(self, chosen: dict[str, int]) -> dict[int, Pipeline]:
+    def nominated(self, chosen: Mapping[str, int]) -> dict[int, Pipeline]:
         """The nominated treatment's pipelines by seed, to fit when the design
         did not run it.
         """
-        pipeline = self.treatment([chosen[f.name] for f in self.factors])
-        return self._seeded(pipeline, self.seeds)
-
-    def nominated_under(self, chosen: dict[str, int]) -> Evaluation:
-        """The evaluation the nominated treatment is scored under."""
-        return self.scoring([chosen[f.name] for f in self.factors])
+        return self._seeded(self.treatment(chosen).pipeline, self.seeds)
 
     def _seeded(
         self, pipeline: Pipeline, seeds: tuple[int, ...]
@@ -911,9 +907,11 @@ def register(ledger: Ledger, stage: Stage) -> str:
     replicates = stage.replicates
     earlier = _stages(ledger, backbone)
     levels = layout.levels.tolist()
-    names = [stage.label(row) for row in levels]
+    placed = stage.treatments
+    names = [t.name for t in placed]
     scorings = [
-        dataclasses.replace(e, dataset_id=evaluation.dataset_id) for e in stage.scorings
+        dataclasses.replace(t.evaluation, dataset_id=evaluation.dataset_id)
+        for t in placed
     ]
     known = {
         (treatment["scoring"], pipeline)
@@ -995,10 +993,7 @@ def register(ledger: Ledger, stage: Stage) -> str:
                 "row": i,
                 "name": names[i],
                 "levels": dict(zip(layout.factors, levels[i], strict=True)),
-                "said": {
-                    f.name: stage.said(f, int(code))
-                    for f, code in zip(stage.factors, levels[i], strict=True)
-                },
+                "said": placed[i].said,
                 "seeds": {str(seed): p.id for seed, p in row.items()},
                 "evaluation": scorings[i].id,
                 "scoring": scoring_id(scorings[i]),
@@ -1237,7 +1232,7 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         )
     earlier = _reads(ledger, backbone)
     bars = [e["payload"]["bar"] for e in earlier] + [rule.bar]
-    treatment = stage.treatment([result.chosen[f.name] for f in stage.factors])
+    chosen = stage.treatment(result.chosen)
     out = StageRead(
         stage=event["id"],
         name=stage.name,
@@ -1255,8 +1250,8 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             ledger, scored, [t["name"] for t in payload["treatments"]], rows
         ),
         seed_sd=_seed_sd(tables[stage.deciding]),
-        levels={f.name: stage.said(f, result.chosen[f.name]) for f in stage.factors},
-        treatment=treatment.id,
+        levels=chosen.said,
+        treatment=chosen.pipeline.id,
         components=(
             None
             if missing or stage.crossed
@@ -1278,7 +1273,7 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         ),
         exploratory=payload["exploratory"],
         reads=1 + sum(e["payload"]["name"] == stage.name for e in earlier),
-        suggested=scoring_id(stage.nominated_under(result.chosen)),
+        suggested=scoring_id(chosen.evaluation),
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
@@ -2222,19 +2217,23 @@ def _factor_payload(stage: Stage, factor: Factor) -> dict[str, Any]:
     """A factor as its registration holds it: each level of the stage's design in
     absolute values, and for a stepped factor its centre, step and scale.
     """
-    reference = stage.reference
-    variants = {code: factor.variant(code, reference) for code in _codes(stage, factor)}
-    levels = {str(code): _level(reference, v) for code, v in variants.items()}
-    before = {
-        field: before
-        for v in variants.values()
-        if v is not None
-        for field, (before, _) in changes(reference, v).items()
-    }
+    reference, codes = stage.reference, _codes(stage, factor)
     if factor.scorer:
         place = f"scorer_params.{factor.scorer_field}"
-        levels = {str(code): {place: factor.value(code)} for code in variants}
+        levels = {str(code): {place: factor.value(code)} for code in codes}
         before = {place: factor.value(0)}
+    else:
+        variants = [factor.variant(code, reference) for code in codes]
+        levels = {
+            str(code): _level(reference, v)
+            for code, v in zip(codes, variants, strict=True)
+        }
+        before = {
+            field: before
+            for v in variants
+            if v is not None
+            for field, (before, _) in changes(reference, v).items()
+        }
     fields = sorted({field for held in levels.values() for field in held})
     return {
         "name": factor.name,
@@ -2446,8 +2445,11 @@ def _identities(stage: Stage) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
     and its pipeline per seed.
     """
     return [
-        (scoring_id(scoring), tuple(sorted((str(s), p.id) for s, p in row.items())))
-        for scoring, row in zip(stage.scorings, stage.replicates, strict=True)
+        (
+            scoring_id(treatment.evaluation),
+            tuple(sorted((str(s), p.id) for s, p in row.items())),
+        )
+        for treatment, row in zip(stage.treatments, stage.replicates, strict=True)
     ]
 
 
@@ -2494,10 +2496,7 @@ def _explored(ledger: Ledger, backbone: str, stage: Stage) -> list[dict[str, str
         if event["payload"]["exploratory"]:
             last[event["payload"]["name"]] = event["payload"]
     reference = (scoring_id(stage.evaluation), stage.reference.id)
-    held = {
-        (scoring_id(scoring), pipeline.id)
-        for scoring, pipeline in zip(stage.scorings, stage.treatments, strict=True)
-    }
+    held = {(scoring_id(t.evaluation), t.pipeline.id) for t in stage.treatments}
     out = []
     for name, read in last.items():
         key = (read["suggested"], read["treatment"])
@@ -2540,7 +2539,7 @@ def _check_under(stage: Stage, result: StageRead, check: Evaluation) -> Evaluati
     """The held-back evaluation the nominated treatment is scored under: the
     check's own, with the scorer's params of the nomination.
     """
-    ours = stage.nominated_under(result.read.chosen)
+    ours = stage.treatment(result.read.chosen).evaluation
     if scoring_id(ours) == scoring_id(stage.evaluation):
         return check
     return dataclasses.replace(
@@ -2651,7 +2650,7 @@ def _gain(
     read the reference is the seeds of it that have one.
     """
     ours = dataclasses.replace(
-        stage.nominated_under(result.read.chosen), dataset_id=dataset
+        stage.treatment(result.read.chosen).evaluation, dataset_id=dataset
     )
     theirs = dataclasses.replace(stage.evaluation, dataset_id=dataset)
     chosen = [(ours.id, p.id) for p in stage.nominated(result.read.chosen).values()]

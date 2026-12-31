@@ -112,7 +112,7 @@ def test_register_again_writes_nothing_and_a_changed_stage_needs_a_new_name(scre
 def test_a_treatment_scored_before_its_stage_is_registered_is_refused(tmp_path_factory):
     ledger = _ledger(tmp_path_factory, "early")
     stage = factored.stage(seeds=(), seeded=None)
-    early = stage.treatments[1]
+    early = stage.treatments[1].pipeline
     runs.run(ledger, [early], stage.evaluation, code_root=REPO)
 
     with pytest.raises(Refused, match="already have scores"):

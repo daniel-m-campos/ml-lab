@@ -85,7 +85,7 @@ def test_a_scorer_setting_is_the_evaluation_declared_by_hand(crossed):
         stage.evaluation,
         dataset_id=dataset["dataset"],
         scorer_params=ruled.Rules(threshold=0.15, limit=15),
-        name=stage.scoring(row).name,
+        name=stage.treatment(row).evaluation.name,
     )
     rows = ledger.sql(
         "SELECT COUNT(*) AS n, COUNT(DISTINCT evaluation) AS evaluations, "

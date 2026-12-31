@@ -610,7 +610,7 @@ def _fit_nominated(
     """
     base = list(stage.replicates[stage.layout.reference].values())
     moved = list(stage.nominated(result.read.chosen).values())
-    ours = stage.nominated_under(result.read.chosen)
+    ours = stage.treatment(result.read.chosen).evaluation
     wanted = [(stage.evaluation, base), (ours, moved)]
     if stages.scoring_id(ours) == stages.scoring_id(stage.evaluation):
         wanted = [(stage.evaluation, [*base, *moved])]
