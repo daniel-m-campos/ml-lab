@@ -597,6 +597,22 @@ def _noise(report: Report) -> _Section:
             "seeds, so the figure is rough; one far above the expected share says "
             "the windows are not as independent as the null takes them to be."
         )
+    kinds = {bool(f.get("scorer")) for f in report.registered["factors"]}
+    if True in kinds:
+        text.append(
+            "Treatments that differ in the scorer's levels alone share a fit, so "
+            "they share that fit's seed noise, and it cancels when two of them are "
+            "compared. The standard errors above come from each effect's scatter "
+            "across windows, so they hold for a factor of the scorer and for a "
+            "factor of the pipeline alike."
+            + (
+                " The split of the noise by source is left out: it takes one "
+                "share of seed noise for every pair of treatments, and here a "
+                "pair that shares a fit and a pair that does not are different."
+                if len(kinds) == 2
+                else ""
+            )
+        )
     noise = held.components
     if noise is None:
         return _Section("Noise", text)

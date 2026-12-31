@@ -1,0 +1,198 @@
+"""Stages whose factors move the scorer's params (``tests/ruled.py``)."""
+
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+
+import pytest
+
+from ml_lab import cli, mixed, reports, runs, stages
+from ml_lab.ledger import Ledger, Refused
+from ml_lab.stages import Factor
+from tests import clockless, factored, ruled
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def actor(monkeypatch):
+    monkeypatch.setenv("ML_LAB_ACTOR", "tester")
+
+
+def _run(ledger: Ledger, stage: stages.Stage) -> runs.RunReport:
+    """Score each treatment under its own evaluation; the counts summed."""
+    total = runs.RunReport()
+    for evaluation in stage.evaluations:
+        report = runs.run(ledger, stage.under(evaluation), evaluation, code_root=REPO)
+        assert not report.failed
+        total.fits_computed += report.fits_computed
+        total.fits_reused += report.fits_reused
+    return total
+
+
+@pytest.fixture(scope="module")
+def crossed(tmp_path_factory):
+    """A pipeline's factor crossed with two of the scorer's: registered, run, read."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ML_LAB_ACTOR", "tester")
+        ledger = Ledger(tmp_path_factory.mktemp("crossed") / "ml-lab")
+        factored.ingest(ledger)
+        stage = ruled.stage()
+        stages.register(ledger, stage)
+        report = _run(ledger, stage)
+        return ledger, stage, report, stages.read(ledger, stage)
+
+
+def test_treatments_that_differ_in_the_scorer_alone_share_their_fits(crossed):
+    ledger, stage, report, _ = crossed
+    windows = len(stages.registration(ledger, stage)["windows"])
+
+    assert len(stage.layout.levels) == 9 and len(stage.pipelines) == 6
+    assert len(stage.evaluations) == 5
+    assert report.fits_computed == len(stage.pipelines) * windows
+
+
+def test_a_crossed_stage_is_read_with_its_interaction(crossed):
+    ledger, _, _, result = crossed
+    effects = {e.factor: e for e in result.read.effects}
+    apart = {e.factor: e for e in result.read.interactions}
+
+    assert result.read.nominated
+    assert result.read.chosen == {"jitter": -1, "threshold": 1, "limit": -1}
+    assert result.levels == {"jitter": "0.2", "threshold": "0.15", "limit": "15"}
+    assert effects["threshold"].t > 5 and effects["limit"].t < -5
+    assert apart["threshold:limit"].t > 5
+    assert result.scoring != result.evaluation and result.components is None
+    factors = ledger.sql("SELECT name, scorer, fields FROM factor_current")
+    assert {row["name"]: row["scorer"] for row in factors} == {
+        "jitter": 0,
+        "threshold": 1,
+        "limit": 1,
+    }
+
+
+def test_a_scorer_setting_is_the_evaluation_declared_by_hand(crossed):
+    ledger, stage, _, _ = crossed
+    row = [1, 1, -1]
+    listed = stages.registration(ledger, stage)["treatments"]
+    held = next(t for t in listed if list(t["levels"].values()) == row)
+    dataset = ledger.event("evaluation_declared", held["evaluation"])["payload"]
+    hand = dataclasses.replace(
+        stage.evaluation,
+        dataset_id=dataset["dataset"],
+        scorer_params=ruled.Rules(threshold=0.15, limit=15),
+    )
+    rows = ledger.sql(
+        "SELECT COUNT(*) AS n, COUNT(DISTINCT evaluation) AS evaluations, "
+        "COUNT(DISTINCT pipeline) AS pipelines FROM response_table"
+    )
+
+    assert hand.id == held["evaluation"] and held["name"].endswith(
+        "@threshold=0.15,limit=15"
+    )
+    assert dict(rows[0]) == {"n": 9 * 2 * 10 * 2, "evaluations": 5, "pipelines": 6}
+    report = runs.run(ledger, stage.under(hand), hand, code_root=REPO)
+    assert (report.scores_recorded, report.fits_computed) == (0, 0)
+
+
+def test_the_report_and_the_mixed_table_name_the_scorers_levels(crossed):
+    ledger, stage, _, _ = crossed
+
+    text = reports.report(ledger, stage, model=False).markdown()
+    frame = mixed.table(ledger, stage)
+
+    assert "| threshold | 0.1 | 0.15 |" in text and "| limit | 30 | 15 |" in text
+    assert "share a fit" in text
+    assert frame["threshold value"].unique().sort().to_list() == [0.05, 0.1, 0.15]
+    assert frame["plot"].n_unique() == 6 and frame["treatment"].n_unique() == 9
+
+
+def test_a_stage_of_the_scorer_alone_fits_nothing_and_needs_no_anchor(crossed):
+    ledger, stage, _, _ = crossed
+    alone = ruled.stage(
+        name="rules alone", factors=(ruled.threshold, ruled.limit), anchors=()
+    )
+
+    stages.register(ledger, alone)
+    report = _run(ledger, alone)
+    result = stages.read(ledger, alone)
+
+    assert report.fits_computed == 0 and len(alone.pipelines) == 2
+    assert result.read.chosen == {"threshold": 1, "limit": -1}
+    assert [look["stage"] for look in stages.looks(ledger, factored.evaluation)] == [
+        "rules",
+        "rules alone",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("factor", "message"),
+    [
+        (dataclasses.replace(ruled.threshold, whole=True), "never a whole-plot"),
+        (dataclasses.replace(ruled.threshold, centre=0.2), "sits at every scorer"),
+        (dataclasses.replace(ruled.threshold, field="jitter"), "one of field, at"),
+        (Factor("threshold", scorer_field="threshold"), "give field, centre and step"),
+    ],
+)
+def test_register_refuses_a_scorers_factor_it_cannot_place(tmp_path, factor, message):
+    ledger = Ledger(tmp_path / "ml-lab")
+    factored.ingest(ledger)
+
+    with pytest.raises(Refused, match=message):
+        stages.register(ledger, ruled.stage(factors=(factored.jitter, factor)))
+
+
+def test_a_stage_registered_under_other_scorer_params_is_not_the_same_stage(crossed):
+    ledger, stage, _, _ = crossed
+    moved = dataclasses.replace(
+        stage.evaluation, scorer_params=ruled.Rules(cost=0.4), name="dearer"
+    )
+
+    with pytest.raises(Refused, match="declares other evaluation"):
+        stages.registration(ledger, dataclasses.replace(stage, evaluation=moved))
+
+
+def test_the_scorers_nomination_is_checked_on_the_rows_held_back(tmp_path):
+    ledger = Ledger(tmp_path / "ml-lab")
+    clockless.ingest(ledger)
+    stage = ruled.fold_stage()
+    stages.register(ledger, stage)
+    _run(ledger, stage)
+    result = stages.read(ledger, stage)
+
+    planned = stages.plan_check(ledger, stage)
+    assert planned is not None and len(planned) == 2
+    for evaluation, listed in planned:
+        assert not runs.run(ledger, listed, evaluation, code_root=REPO).failed
+    found = stages.held_back(ledger, stage)
+    own = stages.fitted(ledger, stage)
+
+    assert result.read.chosen == {"threshold": 1}
+    assert planned[0][0].scorer_params == ruled.Rules()
+    assert planned[1][0].scorer_params == ruled.Rules(threshold=0.15)
+    assert [p.id for p in planned[0][1]] == [p.id for p in planned[1][1]]
+    assert own is not None and own.gain.mean > 0
+    assert found is not None and found.seeds == 2 and found.gain > 0
+
+
+def test_the_command_line_runs_each_treatment_under_its_own_evaluation(
+    tmp_path, capsys
+):
+    root = tmp_path / "ml-lab"
+    ledger = Ledger(root)
+    factored.ingest(ledger, factored.head(720))
+    lab = ["--root", str(root)]
+
+    assert cli.main([*lab, "register", "tests.ruling"]) == 0
+    assert cli.main([*lab, "run", "tests.ruling"]) == 0
+    out = capsys.readouterr().out
+    assert "total over 3 evaluations" in out and "fits 42" in out
+    assert cli.main([*lab, "read", "tests.ruling"]) == 0
+    assert "read cli rules: nominated on all days" in capsys.readouterr().out
+    scores = ledger.sql("SELECT COUNT(*) AS n FROM event_score")
+    assert scores[0]["n"] == 5 * 2
+
+    factored.ingest(ledger, factored.head(900))
+    assert cli.main([*lab, "read", "tests.ruling"]) == 0
+    assert "3 windows came after the read." in capsys.readouterr().out

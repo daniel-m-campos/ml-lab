@@ -55,7 +55,10 @@ said to agree."""
 WORDS = {
     "window": "a window's own level, the same for every treatment in it",
     "chunk": "a chunk's level within its window",
-    "plot": "a whole plot's level: treatments sharing a level of the expensive factor",
+    "plot": (
+        "a whole plot's level: treatments sharing a level of the expensive factor, "
+        "or the fit they were scored from"
+    ),
     "cell": "a treatment's level within its chunk, shared by its seeds",
     "residual": "the noise between seeds of one treatment in one chunk",
 }
@@ -171,7 +174,9 @@ def table(
     -------
     pl.DataFrame
         The columns ``treatment``, ``seed``, ``window``, ``chunk``, ``plot``
-        (the levels of the whole-plot factors, empty without any), ``weight`` (the
+        (the levels of the whole-plot factors, empty without any; in a stage with
+        a scorer's factor, the fit the row was scored from: the levels of the
+        pipeline's factors and the seed), ``weight`` (the
         window's scored days, or a fold's rows) and ``y``; then per factor
         ``<factor> value``, its level in absolute units: a number when every
         level moves one field to a number, the level's name otherwise; then
@@ -191,7 +196,6 @@ def table(
         raise Refused(f"chunks={chunks}: a window is cut into one or more chunks")
     metric = metric or stage.deciding
     levels = stage.layout.levels
-    treatments = stage.treatments
     metrics = stage.evaluation.scorer.metrics
     scores = stages.run_scores(ledger, stage)
     fit = _model(stage, scores)
@@ -209,7 +213,7 @@ def table(
         plot = "|".join(
             str(int(level))
             for factor, level in zip(stage.factors, levels[i], strict=True)
-            if factor.whole
+            if factor.whole or (stage.scored and not factor.scorer)
         )
         for seed, score in seeds.items():
             folds = score["payload"]["folds"]
@@ -229,11 +233,11 @@ def table(
                 for chunk, value in enumerate(held):
                     rows.append(
                         {
-                            "treatment": treatments[i].name or str(i),
+                            "treatment": registered["treatments"][i]["name"] or str(i),
                             "seed": seed,
                             "window": fold["label"],
                             "chunk": chunk,
-                            "plot": plot,
+                            "plot": f"{plot}#{seed}" if stage.scored else plot,
                             "weight": weights[fold["label"]] / len(held),
                             "y": float(value),
                             **absolute,

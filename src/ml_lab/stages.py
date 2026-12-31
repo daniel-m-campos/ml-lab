@@ -33,7 +33,7 @@ import dataclasses
 import itertools
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -100,6 +100,11 @@ class Factor:
     at : Callable[[float], Pipeline] | None
         In place of ``field``, a function from a value to the pipeline at it, for
         a factor that moves several fields; ``at(centre)`` must be the reference.
+    scorer_field : str | None
+        In place of ``field``, the field of the evaluation's ``scorer_params`` the
+        factor moves: a rule of the scorer, not of the pipeline. The pipeline is
+        the same at every level, so its fits are shared and only the score is
+        computed again. The evaluation's scorer params hold the centre.
     low, high : Pipeline | None
         A numeric factor given as its two variants. It has no other level, so it
         serves a stage with no axial treatments.
@@ -126,6 +131,12 @@ class Factor:
     integer: bool = False
     axial: float = 1.0
     at: Callable[[float], Pipeline] | None = None
+    scorer_field: str | None = None
+
+    @property
+    def scorer(self) -> bool:
+        """Whether the factor moves the scorer's params and leaves the pipeline."""
+        return self.scorer_field is not None
 
     @property
     def stepped(self) -> bool:
@@ -185,10 +196,11 @@ class Factor:
         return round(value)
 
     def variant(self, level: int, reference: Pipeline | None = None) -> Pipeline | None:
-        """The variant at a level index; None at the reference. A stepped factor
-        builds it from ``reference``.
+        """The variant at a level index; None at the reference and at every level
+        of a scorer's factor, which leaves the pipeline. A stepped factor builds
+        it from ``reference``.
         """
-        if level == 0:
+        if level == 0 or self.scorer:
             return None
         if self.stepped:
             value = self.value(level)
@@ -212,6 +224,23 @@ class Factor:
                 )
             return self.low if level < 0 else self.high
         return self.options[level - 1]
+
+    def evaluated(self, level: int, evaluation: Evaluation) -> Evaluation:
+        """The evaluation at a level index: its scorer params with the factor's
+        field at the level's value. The evaluation itself at the reference and for
+        a factor of the pipeline.
+        """
+        if level == 0 or self.scorer_field is None:
+            return evaluation
+        params = evaluation.scorer_params
+        if not dataclasses.is_dataclass(params) or isinstance(params, type):
+            raise Refused(
+                f"factor {self.name}: the evaluation's scorer_params are "
+                f"{type(params).__name__}, and a scorer's factor moves a field of a "
+                "dataclass"
+            )
+        moved = dataclasses.replace(params, **{self.scorer_field: self.value(level)})
+        return dataclasses.replace(evaluation, scorer_params=moved)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -359,7 +388,7 @@ class Stage:
         moved = [
             (factor, int(level))
             for factor, level in zip(self.factors, levels, strict=True)
-            if level
+            if level and not factor.scorer
         ]
         if not moved:
             return self.reference
@@ -368,12 +397,81 @@ class Stage:
             for f, level in moved
             if (v := f.variant(level, self.reference)) is not None
         ]
-        label = ",".join(
-            f"{f.name}={_said(self.reference, f, f.variant(level, self.reference))}"
-            for f, level in moved
-        )
+        label = ",".join(f"{f.name}={self.said(f, level)}" for f, level in moved)
         base = self.reference.name or "reference"
         return merge(self.reference, *variants, name=f"{base}[{label}]")
+
+    def scoring(self, levels: Sequence[int]) -> Evaluation:
+        """The evaluation a treatment is scored under: the stage's, with the
+        scorer's params moved to the given level index of each scorer's factor.
+        """
+        out = self.evaluation
+        moved = []
+        for factor, level in zip(self.factors, levels, strict=True):
+            if factor.scorer and level:
+                out = factor.evaluated(int(level), out)
+                moved.append(f"{factor.name}={self.said(factor, int(level))}")
+        if not moved:
+            return self.evaluation
+        base = self.evaluation.name or "evaluation"
+        return dataclasses.replace(out, name=f"{base}[{','.join(moved)}]")
+
+    def said(self, factor: Factor, level: int) -> str:
+        """A factor's level in a few characters, as the record names it."""
+        if factor.scorer:
+            return f"{factor.value(level):g}" if level else "reference"
+        return _said(self.reference, factor, factor.variant(level, self.reference))
+
+    def label(self, levels: Sequence[int]) -> str:
+        """A treatment's name: its pipeline's, and after ``@`` the scorer's levels
+        that differ from the stage's evaluation.
+        """
+        name = self.treatment(levels).name
+        moved = ",".join(
+            f"{f.name}={self.said(f, int(level))}"
+            for f, level in zip(self.factors, levels, strict=True)
+            if f.scorer and level
+        )
+        return f"{name}@{moved}" if moved else name
+
+    @property
+    def scored(self) -> bool:
+        """Whether a factor of the stage moves the scorer's params."""
+        return any(f.scorer for f in self.factors)
+
+    @property
+    def crossed(self) -> bool:
+        """Whether the stage holds factors of the pipeline and of the scorer."""
+        return self.scored and any(not f.scorer for f in self.factors)
+
+    @property
+    def scorings(self) -> list[Evaluation]:
+        """The evaluation of each row of the design's levels."""
+        return [self.scoring(row) for row in self.layout.levels.tolist()]
+
+    @property
+    def evaluations(self) -> list[Evaluation]:
+        """Every evaluation of the stage, each once, the stage's own first. A study
+        module hands this to ``lab run`` as its ``evaluations``.
+        """
+        listed = [self.evaluation, *self.scorings]
+        return list({scoring_id(e): e for e in listed}.values())
+
+    def under(self, evaluation: Evaluation) -> list[Pipeline]:
+        """The pipelines the stage scores under one of its evaluations, each id
+        once: the treatments of that scorer setting, and under the stage's own
+        evaluation the anchors too.
+        """
+        wanted = scoring_id(evaluation)
+        listed = [
+            p
+            for row, scoring in zip(self.replicates, self.scorings, strict=True)
+            if scoring_id(scoring) == wanted
+            for p in row.values()
+        ]
+        if wanted == scoring_id(self.evaluation):
+            listed += list(self.anchors)
+        return list({p.id: p for p in listed}.values())
 
     def nominated(self, chosen: dict[str, int]) -> dict[int, Pipeline]:
         """The nominated treatment's pipelines by seed, to fit when the design
@@ -381,6 +479,10 @@ class Stage:
         """
         pipeline = self.treatment([chosen[f.name] for f in self.factors])
         return self._seeded(pipeline, self.seeds)
+
+    def nominated_under(self, chosen: dict[str, int]) -> Evaluation:
+        """The evaluation the nominated treatment is scored under."""
+        return self.scoring([chosen[f.name] for f in self.factors])
 
     def _seeded(
         self, pipeline: Pipeline, seeds: tuple[int, ...]
@@ -613,10 +715,14 @@ class StageRead:
         When the read was recorded.
     components : Components | None
         Where the deciding response's noise is, in closed form; None when a
-        treatment misses a seed in some window.
+        treatment misses a seed in some window, and for a stage that crosses
+        factors of the pipeline with factors of the scorer.
     missing : tuple[str, ...]
         The fits that had no score when the stage was read uneven, as treatment and
         seed; empty for a stage read whole.
+    scoring : str
+        The evaluation id the nominated treatment is scored under: the stage's
+        own unless a scorer's factor moved.
     """
 
     stage: str
@@ -638,6 +744,7 @@ class StageRead:
     at: float | None = None
     components: Components | None = None
     missing: tuple[str, ...] = ()
+    scoring: str = ""
 
 
 _POWER: dict[tuple[Any, ...], tuple[Power, ...]] = {}
@@ -658,6 +765,13 @@ first assumed them to be zero.
 
 
 # Public Functions ===================================================================
+
+
+def scoring_id(evaluation: Evaluation) -> str:
+    """An evaluation's id but for its dataset: what tells one scorer setting from
+    another, whichever dataset selector each holds.
+    """
+    return dataclasses.replace(evaluation, dataset_id="").id
 
 
 def register(ledger: Ledger, stage: Stage) -> str:
@@ -751,30 +865,43 @@ def register(ledger: Ledger, stage: Stage) -> str:
     }
     replicates = stage.replicates
     earlier = _stages(ledger, backbone)
+    levels = layout.levels.tolist()
+    names = [stage.label(row) for row in levels]
+    scorings = [
+        dataclasses.replace(e, dataset_id=evaluation.dataset_id) for e in stage.scorings
+    ]
     known = {
-        pipeline
+        (treatment.get("scoring", event["payload"].get("scoring")), pipeline)
         for event in earlier
         for treatment in event["payload"]["treatments"]
         for pipeline in treatment["seeds"].values()
     }
-    reference = set(p.id for p in replicates[layout.reference].values())
-    scored = _scores(ledger, evaluation.id, [p.id for p in stage.pipelines])
-    held = _anchor_scores(ledger, evaluation.id, earlier, stage.anchors)
-    fresh = [
-        p
-        for row in replicates
-        for p in row.values()
-        if p.id not in known and p.id not in reference
+    rows = [
+        [(scoring.id, p.id) for p in row.values()]
+        for scoring, row in zip(scorings, replicates, strict=True)
     ]
-    seen = [p.name or p.id for p in fresh if p.id in scored]
+    fresh = [
+        [(scoring_id(scoring), pipeline) not in known for _, pipeline in row]
+        for scoring, row in zip(scorings, rows, strict=True)
+    ]
+    before = [not any(row) for row in fresh]
+    scored = _scored(ledger, [key for row in rows for key in row])
+    held = _anchor_scores(ledger, evaluation.id, earlier, stage.anchors)
+    seen = [
+        name
+        for i, (name, row) in enumerate(zip(names, rows, strict=True))
+        if i != layout.reference
+        and any(new and key in scored for new, key in zip(fresh[i], row, strict=True))
+    ]
     if seen:
         raise Refused(
-            f"stage {stage.name}: treatments {seen} already have scores under "
-            "evaluation "
-            f"{evaluation.id}. A stage is registered before its treatments are scored; "
+            f"stage {stage.name}: treatments {seen} already have scores under the "
+            "stage's evaluation. A stage is registered before its treatments are "
+            "scored; "
             "treatments an earlier stage registered are carried, and these are in none"
         )
-    if earlier and not stage.anchors:
+    settled = _fitted_already(ledger, evaluation, earlier, stage.pipelines)
+    if earlier and not stage.anchors and not settled:
         raise Refused(
             f"stage {stage.name}: the backbone has {len(earlier)} earlier stages "
             "and this one names no anchors. List a few earlier treatments as anchors, "
@@ -788,12 +915,11 @@ def register(ledger: Ledger, stage: Stage) -> str:
             "backbone's evaluations; an anchor is a treatment an earlier stage scored"
         )
     aliases = layout.aliases()
-    treatments = stage.treatments
-    levels = layout.levels.tolist()
     payload = {
         "name": stage.name,
         "question": stage.question,
         "evaluation": evaluation.id,
+        "scoring": scoring_id(evaluation),
         "reference": stage.reference.id,
         "deciding": stage.deciding,
         "responses": [dataclasses.asdict(r) for r in stage.responses],
@@ -813,14 +939,16 @@ def register(ledger: Ledger, stage: Stage) -> str:
         "treatments": [
             {
                 "row": i,
-                "name": treatments[i].name,
+                "name": names[i],
                 "levels": dict(zip(layout.factors, levels[i], strict=True)),
                 "said": {
-                    f.name: _said(stage.reference, f, f.variant(code, stage.reference))
+                    f.name: stage.said(f, int(code))
                     for f, code in zip(stage.factors, levels[i], strict=True)
                 },
                 "seeds": {str(seed): p.id for seed, p in row.items()},
-                "carried": all(p.id in known for p in row.values()),
+                "evaluation": scorings[i].id,
+                "scoring": scoring_id(scorings[i]),
+                "carried": before[i],
             }
             for i, row in enumerate(replicates)
         ],
@@ -989,18 +1117,18 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
             "lab run the stage's pipelines to refit one not refitted, and for one that "
             "differs find what changed in the code, the data or the environment"
         )
-    rows = [list(treatment["seeds"].values()) for treatment in payload["treatments"]]
-    scored = _scores(ledger, evaluation, [p for row in rows for p in row])
+    rows = _keys(payload)
+    scored = _scored(ledger, [key for row in rows for key in row])
     missing = tuple(
-        f"{treatment['name'] or pipeline} seed {seed}"
-        for treatment in payload["treatments"]
-        for seed, pipeline in treatment["seeds"].items()
-        if pipeline not in scored
+        f"{treatment['name'] or key[1]} seed {seed}"
+        for treatment, row in zip(payload["treatments"], rows, strict=True)
+        for seed, key in zip(treatment["seeds"], row, strict=True)
+        if key not in scored
     )
     if missing and not uneven:
         raise Refused(
-            f"stage {stage.name}: {list(missing)} have no score under evaluation "
-            f"{evaluation}; lab run the stage's pipelines first, or read the stage "
+            f"stage {stage.name}: {list(missing)} have no score under the stage's "
+            "evaluation; lab run the stage first, or read the stage "
             "on the scores it has when a fit cannot be had: lab read --uneven"
         )
     layout = stage.layout
@@ -1057,21 +1185,21 @@ def read(ledger: Ledger, stage: Stage, *, uneven: bool = False) -> StageRead:
         anchors=checks,
         looks=len(bars),
         false_expected=float(sum(1 - bar for bar in bars)),
-        copies=_copies(ledger, scored, payload["treatments"]),
+        copies=_copies(
+            ledger, scored, [t["name"] for t in payload["treatments"]], rows
+        ),
         seed_sd=_seed_sd(tables[stage.deciding]),
-        levels={
-            f.name: _said(
-                stage.reference, f, f.variant(result.chosen[f.name], stage.reference)
-            )
-            for f in stage.factors
-        },
+        levels={f.name: stage.said(f, result.chosen[f.name]) for f in stage.factors},
         treatment=treatment.id,
         components=(
             None
-            if missing
+            if missing or stage.crossed
             else _components(layout, tables[stage.deciding], stage.terms)
         ),
         missing=missing,
+        scoring=dataclasses.replace(
+            stage.nominated_under(result.chosen), dataset_id=_on(ledger, evaluation)
+        ).id,
     )
     ledger.append(Event.READ, backbone, stage.name, _packed(out, rule))
     return recorded(ledger, stage) or out
@@ -1111,7 +1239,7 @@ def fitted(ledger: Ledger, stage: Stage) -> Fitted | None:
     result = recorded(ledger, stage)
     if result is None or not any(result.read.chosen.values()):
         return None
-    gap = _gain(ledger, stage, result, result.evaluation, result.labels)
+    gap = _gain(ledger, stage, result, _on(ledger, result.evaluation), result.labels)
     if gap is None:
         return None
     return Fitted(_weighted("treatment", gap, result.days), result.read.predicted)
@@ -1152,7 +1280,7 @@ def forward(ledger: Ledger, stage: Stage) -> Forward | None:
     new = [i for i, label in enumerate(labels) if label not in result.labels]
     if evaluation.id == result.evaluation or not new:
         return None
-    gap = _gain(ledger, stage, result, evaluation.id, labels)
+    gap = _gain(ledger, stage, result, evaluation.dataset_id, labels)
     if gap is None:
         return None
     old = [i for i in range(len(labels)) if i not in new]
@@ -1248,7 +1376,7 @@ def check_evaluation(ledger: Ledger, stage: Stage) -> Evaluation | None:
 
 def plan_check(
     ledger: Ledger, stage: Stage
-) -> tuple[Evaluation, list[Pipeline]] | None:
+) -> list[tuple[Evaluation, list[Pipeline]]] | None:
     """Name the pipelines the held-back rows will score, before they do.
 
     The first call records a note tagged ``plan`` about the reference's and the
@@ -1257,23 +1385,24 @@ def plan_check(
 
     Returns
     -------
-    tuple[Evaluation, list[Pipeline]] | None
-        The check evaluation and the pipelines to run under it; None when the
-        stage is not read, nominated nothing, or its dataset holds no rows back.
+    list[tuple[Evaluation, list[Pipeline]]] | None
+        Each check evaluation with the pipelines to run under it: one for the
+        reference and the nominated treatment together, or one each when a
+        scorer's factor moved; None when the stage is not read, nominated
+        nothing, or its dataset holds no rows back.
     """
     result = recorded(ledger, stage)
     evaluation = check_evaluation(ledger, stage)
     if result is None or evaluation is None or not any(result.read.chosen.values()):
         return None
-    wanted = [
-        *stage.replicates[stage.layout.reference].values(),
-        *stage.nominated(result.read.chosen).values(),
-    ]
+    base = list(stage.replicates[stage.layout.reference].values())
+    moved = list(stage.nominated(result.read.chosen).values())
+    wanted = [*base, *moved]
     planned = {
         row["about"]
         for row in ledger.sql("SELECT about FROM note_about WHERE tag = 'plan'")
     }
-    fresh = [p.id for p in wanted if p.id not in planned]
+    fresh = list(dict.fromkeys(p.id for p in wanted if p.id not in planned))
     if fresh:
         note(
             ledger,
@@ -1283,7 +1412,10 @@ def plan_check(
             about=fresh,
             tag="plan",
         )
-    return evaluation, wanted
+    ours = _check_under(stage, result, evaluation)
+    if ours.id == evaluation.id:
+        return [(evaluation, wanted)]
+    return [(evaluation, base), (ours, moved)]
 
 
 def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
@@ -1320,8 +1452,10 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
         if shared
         else list(zip(moved.values(), base.values(), strict=False))
     )
-    scored = _scores(ledger, evaluation.id, [p.id for pair in pairs for p in pair])
-    if any(p.id not in scored for pair in pairs for p in pair):
+    ours = _check_under(stage, result, evaluation)
+    keys = [key for a, b in pairs for key in ((ours.id, a.id), (evaluation.id, b.id))]
+    scored = _scored(ledger, keys)
+    if any(key not in scored for key in keys):
         return None
     sign = -1.0 if evaluation.scorer.directions.get(stage.deciding) == "min" else 1.0
     checks = 1 + sum(
@@ -1333,14 +1467,14 @@ def held_back(ledger: Ledger, stage: Stage) -> HeldBack | None:
     found = [
         analytics._paired_metric(
             ledger,
-            scored[ours.id]["id"],
-            scored[theirs.id]["id"],
+            scored[(ours.id, mine.id)]["id"],
+            scored[(evaluation.id, theirs.id)]["id"],
             evaluation.scorer.metrics,
             stage.deciding,
             resamples=max(analytics.RESAMPLES, math.ceil(TAIL_DRAWS * 2 / alpha)),
             alpha=alpha,
         )
-        for ours, theirs in pairs
+        for mine, theirs in pairs
     ]
     gain = sign * float(np.mean([f.delta for f in found]))
     edges = sorted(
@@ -1538,11 +1672,15 @@ def run_scores(ledger: Ledger, stage: Stage) -> list[dict[int, dict[str, Any]]]:
             "read, by the rule it registered"
         )
     treatments = event["payload"]["treatments"]
-    held = [p for treatment in treatments for p in treatment["seeds"].values()]
-    scored = _scores(ledger, event["payload"]["evaluation"], held)
+    rows = _keys(event["payload"])
+    scored = _scored(ledger, [key for row in rows for key in row])
     return [
-        {int(seed): scored[p] for seed, p in treatment["seeds"].items() if p in scored}
-        for treatment in treatments
+        {
+            int(seed): scored[key]
+            for seed, key in zip(treatment["seeds"], row, strict=True)
+            if key in scored
+        }
+        for treatment, row in zip(treatments, rows, strict=True)
     ]
 
 
@@ -1675,8 +1813,14 @@ def _refuse_declaration(stage: Stage):
                 "factor (or low and high, its two variants), or options for a "
                 "categorical one"
             )
+        if factor.scorer and (not factor.stepped or factor.whole):
+            raise Refused(
+                f"factor {factor.name}: a scorer's factor is declared by "
+                "scorer_field, centre and step, and is never a whole-plot factor, "
+                "since changing it fits nothing"
+            )
         if factor.stepped:
-            _refuse_steps(stage.reference, factor)
+            _refuse_steps(stage, factor)
     names = tuple(f.name for f in stage.factors)
     if stage.layout.factors != names:
         raise Refused(
@@ -1684,6 +1828,8 @@ def _refuse_declaration(stage: Stage):
             f"the stage's factors are {names}"
         )
     for factor in stage.factors:
+        if factor.scorer:
+            continue
         moved = [
             sorted(changes(stage.reference, v))
             for code in _codes(stage, factor)
@@ -1803,9 +1949,11 @@ def _carried_spread(last: dict[str, Any], stage: Stage) -> float:
     return float(np.sqrt(variance)) if variance > 0 else measured
 
 
-def _refuse_steps(reference: Pipeline, factor: Factor):
+def _refuse_steps(stage: Stage, factor: Factor):
     """Refuse a stepped factor the reference does not sit at the centre of."""
+    reference = stage.reference
     centre, step = factor.centre, factor.step
+    places = (factor.field, factor.at, factor.scorer_field)
     log = factor.scale == "log"
     sound = (
         centre is not None
@@ -1813,13 +1961,13 @@ def _refuse_steps(reference: Pipeline, factor: Factor):
         and factor.scale in ("linear", "log")
         and (step > 1 and centre > 0 if log else step > 0)
         and factor.axial >= 1
-        and (factor.field is None) != (factor.at is None)
+        and sum(place is not None for place in places) == 1
     )
     if not sound or centre is None:
         raise Refused(
             f"factor {factor.name}: a stepped factor takes a centre, a step above "
             "zero (on a log scale a ratio above 1 and a centre above zero), an "
-            "axial distance of 1 or more, and either field or at; got "
+            "axial distance of 1 or more, and one of field, at and scorer_field; got "
             f"centre={centre}, step={step}, scale={factor.scale!r}, "
             f"axial={factor.axial}"
         )
@@ -1828,6 +1976,16 @@ def _refuse_steps(reference: Pipeline, factor: Factor):
             raise Refused(
                 f"factor {factor.name}: at(centre) is not the reference pipeline; "
                 "the reference sits at every numeric factor's centre"
+            )
+        return
+    if factor.scorer_field is not None:
+        held = getattr(stage.evaluation.scorer_params, factor.scorer_field, None)
+        if held is None or isinstance(held, bool) or held != factor.value(0):
+            raise Refused(
+                f"factor {factor.name}: the evaluation's scorer_params hold "
+                f"{factor.scorer_field}={held!r} and the factor's centre is "
+                f"{centre}; the stage's evaluation sits at every scorer factor's "
+                "centre"
             )
         return
     held = getattr(reference.params, str(factor.field), None)
@@ -1874,19 +2032,25 @@ def _factor_payload(stage: Stage, factor: Factor) -> dict[str, Any]:
     reference = stage.reference
     variants = {code: factor.variant(code, reference) for code in _codes(stage, factor)}
     levels = {str(code): _level(reference, v) for code, v in variants.items()}
+    before = {
+        field: before
+        for v in variants.values()
+        if v is not None
+        for field, (before, _) in changes(reference, v).items()
+    }
+    if factor.scorer:
+        place = f"scorer_params.{factor.scorer_field}"
+        levels = {str(code): {place: factor.value(code)} for code in variants}
+        before = {place: factor.value(0)}
     fields = sorted({field for held in levels.values() for field in held})
     return {
         "name": factor.name,
         "numeric": factor.numeric,
         "whole": factor.whole,
+        "scorer": factor.scorer,
         "because": list(factor.because),
         "fields": fields,
-        "reference": {
-            field: before
-            for v in variants.values()
-            if v is not None
-            for field, (before, _) in changes(reference, v).items()
-        },
+        "reference": before,
         "levels": levels,
         "steps": (
             {
@@ -2008,6 +2172,7 @@ def _declared(stage: Stage) -> dict[str, Any]:
     layout = stage.layout
     return {
         "question": stage.question,
+        "evaluation": scoring_id(stage.evaluation),
         "reference": stage.reference.id,
         "factors": [_factor_payload(stage, f) for f in stage.factors],
         "design": [layout.levels.tolist(), layout.reference],
@@ -2034,6 +2199,7 @@ def _committed(payload: dict[str, Any]) -> dict[str, Any]:
     power = payload["power"]
     return {
         "question": payload["question"],
+        "evaluation": payload["scoring"],
         "reference": payload["reference"],
         "factors": payload["factors"],
         "design": [payload["design"]["levels"], payload["design"]["reference"]],
@@ -2070,6 +2236,72 @@ def _scores(
     return out
 
 
+def _keys(payload: dict[str, Any]) -> list[list[tuple[str, str]]]:
+    """Per treatment of a registration, each seed's score key: the evaluation the
+    treatment is scored under and the seed's pipeline.
+    """
+    return [
+        [
+            (treatment.get("evaluation", payload["evaluation"]), pipeline)
+            for pipeline in treatment["seeds"].values()
+        ]
+        for treatment in payload["treatments"]
+    ]
+
+
+def _scored(
+    ledger: Ledger, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Per key that has one, the latest score of its pipeline under its evaluation."""
+    wanted: dict[str, list[str]] = {}
+    for evaluation, pipeline in keys:
+        wanted.setdefault(evaluation, []).append(pipeline)
+    return {
+        (evaluation, pipeline): score
+        for evaluation, pipelines in wanted.items()
+        for pipeline, score in _scores(ledger, evaluation, pipelines).items()
+    }
+
+
+def _check_under(stage: Stage, result: StageRead, check: Evaluation) -> Evaluation:
+    """The held-back evaluation the nominated treatment is scored under: the
+    check's own, with the scorer's params of the nomination.
+    """
+    ours = stage.nominated_under(result.read.chosen)
+    if scoring_id(ours) == scoring_id(stage.evaluation):
+        return check
+    return dataclasses.replace(
+        check, scorer_params=ours.scorer_params, name=f"{check.name} of {ours.name}"
+    )
+
+
+def _on(ledger: Ledger, evaluation: str) -> str:
+    """The dataset id a declared evaluation scores."""
+    return ledger.event(Event.EVALUATION, evaluation)["payload"]["dataset"]
+
+
+def _fitted_already(
+    ledger: Ledger,
+    evaluation: Evaluation,
+    earlier: list[dict[str, Any]],
+    listed: Sequence[Pipeline],
+) -> bool:
+    """Whether every pipeline has a score on these folds of this dataset already,
+    under the stage's evaluation or one an earlier stage scored under: the stage
+    then fits nothing, and has nothing for an anchor to check.
+    """
+    held = [evaluation.id]
+    for event in reversed(earlier):
+        held += [key[0] for row in _keys(event["payload"]) for key in row]
+    left = {p.id for p in listed}
+    for candidate in dict.fromkeys(held):
+        declared = ledger.latest(Event.EVALUATION, candidate)
+        if declared is None or declared["payload"]["dataset"] != evaluation.dataset_id:
+            continue
+        left -= set(_scores(ledger, candidate, sorted(left)))
+    return not left
+
+
 def _moved_folds(
     ledger: Ledger, before: dict[str, Any], after: dict[str, Any]
 ) -> list[str]:
@@ -2091,7 +2323,7 @@ def _blob(ledger: Ledger, prediction: str) -> str:
 
 
 def _metrics(
-    stage: Stage, scored: dict[str, dict[str, Any]], rows: list[list[str]]
+    stage: Stage, scored: Mapping[Any, dict[str, Any]], rows: Sequence[Sequence[Any]]
 ) -> list[str]:
     """The responses to read, the deciding one first."""
     first = next(p for row in rows for p in row if p in scored)
@@ -2107,8 +2339,8 @@ def _metrics(
 
 
 def _table(
-    scored: dict[str, dict[str, Any]],
-    rows: list[list[str]],
+    scored: Mapping[Any, dict[str, Any]],
+    rows: Sequence[Sequence[Any]],
     metric: str,
     labels: Sequence[str],
     name: str,
@@ -2137,17 +2369,23 @@ def _gain(
     ledger: Ledger,
     stage: Stage,
     result: StageRead,
-    evaluation: str,
+    dataset: str,
     labels: Sequence[str],
 ) -> np.ndarray | None:
     """The nominated treatment's deciding response less the reference's in each
-    window of an evaluation, signed so that positive is better; None while either
-    has a seed without a score there. After an uneven read the reference is the
-    seeds of it that have one.
+    window of a dataset, each under its own evaluation, signed so that positive
+    is better; None while either has a seed without a score there. After an uneven
+    read the reference is the seeds of it that have one.
     """
-    chosen = [p.id for p in stage.nominated(result.read.chosen).values()]
-    reference = [p.id for p in stage.replicates[stage.layout.reference].values()]
-    scored = _scores(ledger, evaluation, chosen + reference)
+    ours = dataclasses.replace(
+        stage.nominated_under(result.read.chosen), dataset_id=dataset
+    )
+    theirs = dataclasses.replace(stage.evaluation, dataset_id=dataset)
+    chosen = [(ours.id, p.id) for p in stage.nominated(result.read.chosen).values()]
+    reference = [
+        (theirs.id, p.id) for p in stage.replicates[stage.layout.reference].values()
+    ]
+    scored = _scored(ledger, chosen + reference)
     if result.missing:
         reference = [p for p in reference if p in scored]
     if not reference or any(p not in scored for p in chosen + reference):
@@ -2251,12 +2489,15 @@ def _seed_sd(table: np.ndarray) -> float | None:
 
 
 def _copies(
-    ledger: Ledger, scored: dict[str, dict[str, Any]], treatments: list[dict[str, Any]]
+    ledger: Ledger,
+    scored: dict[Any, dict[str, Any]],
+    names: Sequence[str],
+    rows: Sequence[Sequence[Any]],
 ) -> tuple[str, ...]:
     """The treatments whose seeds all predict the same bytes in every fold."""
     out = []
-    for treatment in treatments:
-        pipelines = [p for p in treatment["seeds"].values() if p in scored]
+    for name, row in zip(names, rows, strict=True):
+        pipelines = [key for key in row if key in scored]
         if len(pipelines) < 2:
             continue
         blobs = {
@@ -2267,7 +2508,7 @@ def _copies(
             for p in pipelines
         }
         if len(blobs) == 1:
-            out.append(treatment["name"] or pipelines[0])
+            out.append(name or pipelines[0][1])
     return tuple(out)
 
 
@@ -2323,6 +2564,7 @@ def _packed(result: StageRead, rule: Rule) -> dict[str, Any]:
         "seed_sd": result.seed_sd,
         "levels": result.levels,
         "treatment": result.treatment,
+        "scoring": result.scoring,
         "components": (
             dataclasses.asdict(result.components) if result.components else None
         ),
@@ -2380,6 +2622,7 @@ def _unpacked(event: dict[str, Any]) -> StageRead:
         seed_sd=body["seed_sd"],
         levels=body["levels"],
         treatment=body["treatment"],
+        scoring=body.get("scoring") or body["evaluation"],
         at=event["at"],
         components=(
             Components(**(noise | {"effects": tuple(map(tuple, noise["effects"]))}))

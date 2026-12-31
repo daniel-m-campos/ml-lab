@@ -588,7 +588,7 @@ def test_a_stepped_factor_builds_the_pipeline_at_any_level():
         (Factor("jitter", field="jitter", centre=0.5, step=0.4), "centre is 0.5"),
         (Factor("jitter", field="jitter", centre=0.6, step=0.0), "a step above zero"),
         (Factor("jitter", field="jitter", centre=0.6, step=0.5, scale="log"), "ratio"),
-        (Factor("jitter", centre=0.6, step=0.4), "either field or at"),
+        (Factor("jitter", centre=0.6, step=0.4), "one of field, at and scorer_field"),
         (Factor("jitter", field="missing", centre=0.6, step=0.4), "missing=None"),
         (
             Factor(

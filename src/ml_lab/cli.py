@@ -255,6 +255,7 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     reference = _reference(pipelines, args.reference)
     home = next(m for m in modules if _declared(m, "evaluations") is not None)
     root = _code_root(home)
+    paired = _paired(home)
     failed: dict[str, str] = {}
     failed_ids: set[str] = set()
     planned: set[str] = set()
@@ -264,6 +265,9 @@ def _run(args: argparse.Namespace, ledger: Ledger) -> int:
     for evaluation in evaluations:
         print(f"evaluation {evaluation.id} {evaluation.name}".rstrip())
         live = [p for p in pipelines if p.id not in failed_ids]
+        if paired is not None:
+            under = {p.id for p in paired.under(evaluation)}
+            live = [p for p in live if p.id in under]
         if pipelines and not live:
             print("skipped: every pipeline failed above")
             continue
@@ -541,7 +545,19 @@ def _declared(module: Any, attr: str) -> Any:
     stage = getattr(module, "stage", None)
     if not isinstance(stage, Stage):
         return None
-    return stage.pipelines if attr == "pipelines" else [stage.evaluation]
+    return stage.pipelines if attr == "pipelines" else stage.evaluations
+
+
+def _paired(module: Any) -> Stage | None:
+    """The module's stage when it pairs pipelines with evaluations: one whose
+    scorer's factors give it several evaluations, each scoring only the pipelines
+    of its own treatments. None for a module that declares its own lists.
+    """
+    stage = getattr(module, "stage", None)
+    declares = hasattr(module, "pipelines") or hasattr(module, "evaluations")
+    if not isinstance(stage, Stage) or declares or not stage.scored:
+        return None
+    return stage
 
 
 def _stage(module: Any, spec: str) -> Stage:
@@ -559,38 +575,40 @@ def _fit_nominated(
     longer dataset, which fits only the new windows. When the dataset holds rows
     back, plan and score the two there, once.
     """
-    wanted = [
-        *stage.replicates[stage.layout.reference].values(),
-        *stage.nominated(result.read.chosen).values(),
-    ]
+    base = list(stage.replicates[stage.layout.reference].values())
+    moved = list(stage.nominated(result.read.chosen).values())
+    ours = stage.nominated_under(result.read.chosen)
+    wanted = [(stage.evaluation, base), (ours, moved)]
+    if stages.scoring_id(ours) == stages.scoring_id(stage.evaluation):
+        wanted = [(stage.evaluation, [*base, *moved])]
     read_on = ledger.event(Event.EVALUATION, result.evaluation)["payload"]["dataset"]
     newest = dataset.resolve(ledger, stage.evaluation.dataset_id)
     for held in dict.fromkeys((read_on, newest)):
-        evaluation = dataclasses.replace(stage.evaluation, dataset_id=held)
+        for declared, listed in wanted:
+            report = runs.run(
+                ledger,
+                listed,
+                dataclasses.replace(declared, dataset_id=held),
+                code_root=root,
+                log=lambda line: print(line, flush=True),
+            )
+            for name, error in report.failed.items():
+                print(f"lab read: {name} failed: {error}")
+            if report.run:
+                print(f"run {report.run}: {_counts(report)}")
+    check = stages.plan_check(ledger, stage)
+    if check is None or stages.checked(ledger, stage) is not None:
+        return
+    for evaluation, listed in check:
         report = runs.run(
             ledger,
-            wanted,
+            listed,
             evaluation,
             code_root=root,
             log=lambda line: print(line, flush=True),
         )
         for name, error in report.failed.items():
-            print(f"lab read: {name} failed: {error}")
-        if report.run:
-            print(f"run {report.run}: {_counts(report)}")
-    check = stages.plan_check(ledger, stage)
-    if check is None or stages.checked(ledger, stage) is not None:
-        return
-    evaluation, listed = check
-    report = runs.run(
-        ledger,
-        listed,
-        evaluation,
-        code_root=root,
-        log=lambda line: print(line, flush=True),
-    )
-    for name, error in report.failed.items():
-        print(f"lab read: {name} failed on the held-back rows: {error}")
+            print(f"lab read: {name} failed on the held-back rows: {error}")
     found = stages.held_back(ledger, stage)
     if found is not None:
         span = f"{found.low:.4g} to {found.high:.4g}"

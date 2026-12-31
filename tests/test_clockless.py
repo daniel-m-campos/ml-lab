@@ -57,7 +57,7 @@ def test_a_nomination_is_checked_once_on_the_rows_held_back(tmp_path):
 
     planned = stages.plan_check(ledger, stage)
     assert planned is not None
-    evaluation, listed = planned
+    ((evaluation, listed),) = planned
     assert not runs.run(ledger, listed, evaluation, code_root=REPO).failed
     before = len(ledger.events())
     found = stages.held_back(ledger, stage)
@@ -90,7 +90,7 @@ def test_a_nomination_is_checked_once_on_the_rows_held_back(tmp_path):
     assert not runs.run(ledger, listed, again.evaluation, code_root=REPO).failed
     planned = stages.plan_check(ledger, again)
     assert planned is not None
-    assert not runs.run(ledger, planned[1], planned[0], code_root=REPO).failed
+    assert not runs.run(ledger, planned[0][1], planned[0][0], code_root=REPO).failed
     second = stages.held_back(ledger, again)
     assert second is not None and (second.checks, second.alpha) == (2, 0.025)
     assert second.gain > 0
